@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.4.2](changelog/2.4.x/2.4.2.md) — 2026-12-05
+
+Add form encoding, HMAC-tagged lines, and opt-in usage reports; fix QR mode capacity caps, non-canonical IPv4 validation, and lone UTF-16 surrogate handling.
+
 ## [2.4.1](changelog/2.4.x/2.4.1.md) — 2026-11-16
 
 toolkit_hash_value reads text-mode checksum lines for files named only in hex digits, and with a secret refuses SRI and tagged-line expected values, which carry plain digests, instead of answering matches: false.
