@@ -7,7 +7,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   createMockContext,
@@ -20,7 +19,7 @@ import {
   generateQrTool,
   QR_MAX_PNG_EDGE_PX,
 } from '@/mcp-server/tools/definitions/generate-qr.tool.js';
-import { readCommonMark } from '../helpers/commonmark.js';
+import { runWireError } from '../helpers/wire-error.js';
 
 /** Run the handler on a caller-visible context so content blocks can be read. */
 const runWith = async (args: unknown) => {
@@ -93,7 +92,7 @@ describe('toolkit_generate_qr', () => {
   it.each([
     {}, // missing data
     { data: '' }, // empty data — below min(1)
-    { data: 'x'.repeat(2954) }, // one past the 2953-byte QR ceiling
+    { data: '7'.repeat(7090) }, // one past the 7089-digit numeric QR ceiling
     { data: 'abc', errorCorrection: 'Z' }, // unknown EC level
     { data: 'abc', margin: 21 }, // margin above max(20)
     { data: 'abc', scale: 0 }, // scale below min(1)
@@ -102,8 +101,8 @@ describe('toolkit_generate_qr', () => {
     expect(generateQrTool.input.safeParse(args).success).toBe(false);
   });
 
-  it('accepts data exactly at the 2953-byte ceiling', () => {
-    expect(generateQrTool.input.safeParse({ data: 'x'.repeat(2953) }).success).toBe(true);
+  it('accepts data exactly at the 7089-character numeric ceiling', () => {
+    expect(generateQrTool.input.safeParse({ data: '7'.repeat(7089) }).success).toBe(true);
   });
 
   it('encodes a max-length payload at level L (fits version 40)', async () => {
@@ -421,23 +420,95 @@ describe('toolkit_generate_qr summary text and byte counts', () => {
   });
 
   it('puts the byte count and recovery hint on the wire for data_too_large', async () => {
-    const result = await runToolContract(generateQrTool, {
+    const { error, text } = await runWireError(generateQrTool, {
       data: '✓'.repeat(1000),
       errorCorrection: 'M',
     });
-    const { error } = z
-      .object({
-        error: z.object({
-          code: z.number(),
-          message: z.string(),
-          data: z.object({ reason: z.string(), recovery: z.object({ hint: z.string() }) }),
-        }),
-      })
-      .parse(result.structuredContent);
     expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
     expect(error.data.reason).toBe('data_too_large');
     expect(error.message).toContain('3000 bytes');
-    // Error text renders Markdown-escaped; the parse reads it back as structuredContent carries it.
-    expect(readCommonMark(textOf(result.content))).toContain(error.data.recovery.hint);
+    expect(text).toContain(error.data.recovery.hint);
+  });
+});
+
+describe('toolkit_generate_qr UTF-16 surrogate validation and mode capacities', () => {
+  it('accepts valid UTF-16 surrogate pairs (emoji)', async () => {
+    const result = await run({ data: 'ab😀cd', format: 'svg' });
+    expect(result.format).toBe('svg');
+    expect(result.version).toBe(1);
+  });
+
+  it.each([
+    ['lone high surrogate', 'ab\ud800cd'],
+    ['lone low surrogate', 'ab\udfffcd'],
+    ['reversed surrogate pair', 'ab\udfff\ud800cd'],
+  ] as const)('rejects %s in data with invalid_text on both surfaces', async (_label, data) => {
+    const { error, text } = await runWireError(generateQrTool, { data });
+    expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+    expect(error.data.reason).toBe('invalid_text');
+    expect(text).toContain(error.message);
+    expect(text).toContain(error.data.recovery.hint);
+    expect(text).toContain('invalid_text');
+  });
+
+  it.each([
+    ['4000 digits at L (numeric mode)', '7'.repeat(4000), 30],
+    ['7089 digits at L (max numeric)', '7'.repeat(7089), 40],
+    ['4296 uppercase letters at L (max alphanumeric)', 'A'.repeat(4296), 40],
+    ['mixed numeric + alphanumeric past 4296 chars', '7'.repeat(3000) + 'A'.repeat(2000), 38],
+  ] as const)('encodes %s at version %d', async (_label, data, expectedVersion) => {
+    const result = await runToolContract(generateQrTool, {
+      data,
+      errorCorrection: 'L',
+      format: 'svg',
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      format: 'svg',
+      mimeType: 'image/svg+xml',
+      version: expectedVersion,
+    });
+    expect(textOf(result.content)).toContain(`version ${expectedVersion}`);
+  });
+
+  it.each([
+    ['4297 alphanumeric at L', 'A'.repeat(4297), 'L', '4297 bytes'],
+    ['2954 lowercase bytes at L', 'a'.repeat(2954), 'L', '2954 bytes'],
+    ['1500 check marks (4500 UTF-8 bytes) at M', '✓'.repeat(1500), 'M', '4500 bytes'],
+  ] as const)(
+    'gives a shorten-only data_too_large hint for %s (does not fit level L)',
+    async (_label, data, errorCorrection, byteText) => {
+      const { error, text } = await runWireError(generateQrTool, { data, errorCorrection });
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data.reason).toBe('data_too_large');
+      expect(error.message).toContain(byteText);
+      expect(error.data.recovery.hint).toMatch(/shorten/i);
+      expect(error.data.recovery.hint).not.toMatch(/errorCorrection/i);
+      expect(text).toContain(error.data.recovery.hint);
+    },
+  );
+
+  it.each([
+    ['2953 lowercase bytes at M (fits L)', 'a'.repeat(2953), 'M'],
+    ['4000 digits at H (fits L)', '7'.repeat(4000), 'H'],
+  ] as const)(
+    'suggests lowering errorCorrection on data_too_large for %s',
+    async (_label, data, errorCorrection) => {
+      const { error, text } = await runWireError(generateQrTool, { data, errorCorrection });
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data.reason).toBe('data_too_large');
+      expect(error.data.recovery.hint).toMatch(/errorCorrection/);
+      expect(text).toContain(error.data.recovery.hint);
+    },
+  );
+
+  it('enforces the 2048 px PNG raster budget on v40 numeric symbols', async () => {
+    const data = '7'.repeat(7089);
+    await expect(
+      run({ data, format: 'png_base64', errorCorrection: 'L', scale: 11 }),
+    ).resolves.toMatchObject({ format: 'png_base64', version: 40 });
+    await expect(
+      run({ data, format: 'png_base64', errorCorrection: 'L', scale: 12 }),
+    ).rejects.toMatchObject({ data: { reason: 'raster_too_large' } });
   });
 });

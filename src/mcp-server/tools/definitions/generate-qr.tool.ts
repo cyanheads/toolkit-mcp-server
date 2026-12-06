@@ -23,6 +23,16 @@ export const QR_MAX_PNG_EDGE_PX = 2048;
 /** Modules per side for a QR symbol version (RFC-fixed: 21 at v1, +4 per version). */
 const modulesForVersion = (version: number): number => version * 4 + 17;
 
+/** Whether `data` fits in a version-40 symbol at the lowest error-correction level (`L`). */
+function fitsAtLevelL(data: string): boolean {
+  try {
+    QRCode.create(data, { errorCorrectionLevel: 'L' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Draw the symbol as Unicode half-blocks, two module rows per text line, with
  * no escape sequences. Light modules — the quiet zone included — are ink and
@@ -60,9 +70,9 @@ export const generateQrTool = tool('toolkit_generate_qr', {
     data: z
       .string()
       .min(1)
-      .max(2953)
+      .max(7089)
       .describe(
-        'The text or URL to encode, stored as UTF-8. Capacity is counted in bytes: 2953 UTF-8 bytes is the absolute ceiling (QR version 40, level L, byte mode). The 2953-character limit here is only an upper bound, since a non-ASCII character takes 2–4 bytes. Usable capacity drops at higher errorCorrection levels, so over-capacity data is rejected with a typed data_too_large error rather than a generic failure.',
+        'The text or URL to encode (well-formed UTF-8). QR capacity depends on mode and errorCorrection: at level L (version 40), ceilings are 7089 digits (numeric), 4296 characters from 0-9 A-Z $%*+-./: and space (alphanumeric), or 2953 UTF-8 bytes (byte mode, where a non-ASCII character takes 2–4 bytes). Mixed payloads split across modes automatically. The 7089-character schema cap is only the numeric upper bound; over-capacity data is rejected with a typed data_too_large error.',
       ),
     format: z
       .enum(['svg', 'png_base64', 'terminal'])
@@ -124,6 +134,13 @@ export const generateQrTool = tool('toolkit_generate_qr', {
 
   errors: [
     {
+      reason: 'invalid_text',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'data contains an unpaired UTF-16 surrogate, which has no UTF-8 encoding.',
+      recovery:
+        'Pass well-formed UTF-8 text without unpaired UTF-16 surrogates, or verify data was not truncated mid-codepoint.',
+    },
+    {
       reason: 'data_too_large',
       code: JsonRpcErrorCode.ValidationError,
       when: 'data exceeds the QR capacity for the chosen errorCorrection level and encoding mode.',
@@ -138,22 +155,34 @@ export const generateQrTool = tool('toolkit_generate_qr', {
   ],
 
   async handler(input, ctx) {
+    if (!input.data.isWellFormed()) {
+      throw ctx.fail(
+        'invalid_text',
+        'data contains an unpaired UTF-16 surrogate and cannot be encoded as UTF-8.',
+      );
+    }
     const errorCorrectionLevel = input.errorCorrection;
-    // create() picks the symbol version and is the single chokepoint that
-    // rejects over-capacity data: the schema's 2953 cap is the level-L/byte-mode
-    // ceiling, so a payload valid for the schema can still exceed capacity at
-    // M/Q/H. Translate that library error into the typed contract reason.
+    // create() picks the encoding mode(s) and symbol version and is the single
+    // chokepoint that rejects over-capacity data: the schema's 7089 cap is the
+    // level-L numeric ceiling, so alphanumeric, byte-mode, or higher-EC payloads
+    // can still exceed capacity. Translate that library error into data_too_large.
     let symbol: QrSymbol;
     try {
       symbol = QRCode.create(input.data, { errorCorrectionLevel });
     } catch (err) {
       if (err instanceof Error && /too big/i.test(err.message)) {
-        // Capacity is a byte count (the library encodes UTF-8), so report bytes,
-        // not UTF-16 code units: one "✓" is a single code unit but three bytes.
-        throw ctx.fail(
-          'data_too_large',
-          `data is ${Buffer.byteLength(input.data, 'utf8')} bytes (UTF-8), which exceeds the QR capacity at error-correction level ${input.errorCorrection}.`,
-        );
+        // Report UTF-8 byte count (not UTF-16 code units: one "✓" is three bytes).
+        // Probe level L when not already at L so the hint only suggests lowering
+        // errorCorrection when level L can actually hold the payload.
+        const canLowerEc = errorCorrectionLevel !== 'L' && fitsAtLevelL(input.data);
+        const message = `data is ${Buffer.byteLength(input.data, 'utf8')} bytes (UTF-8), which exceeds the QR capacity at error-correction level ${input.errorCorrection}.`;
+        throw canLowerEc
+          ? ctx.fail('data_too_large', message)
+          : ctx.fail('data_too_large', message, {
+              recovery: {
+                hint: 'Shorten data to fit within QR version-40 level-L capacity (up to 7089 digits, 4296 alphanumeric characters, or 2953 UTF-8 bytes), then retry.',
+              },
+            });
       }
       throw err;
     }
