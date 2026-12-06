@@ -17,6 +17,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { hashValueTool } from '@/mcp-server/tools/definitions/hash-value.tool.js';
 import { readCommonMark } from '../helpers/commonmark.js';
+import { runWireError } from '../helpers/wire-error.js';
 
 /** SHA-256 of the ASCII string "abc". */
 const SHA256_ABC = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
@@ -197,24 +198,7 @@ describe('toolkit_hash_value', () => {
  * Parse a tool error envelope off `structuredContent` and the joined text of
  * `content[]` as a CommonMark parse reads it — error text renders Markdown-escaped.
  */
-const wireError = async (input: Record<string, unknown>) => {
-  const result = await runToolContract(hashValueTool, input as never);
-  expect(result.isError).toBe(true);
-  const { error } = z
-    .object({
-      error: z.object({
-        code: z.number(),
-        message: z.string(),
-        data: z.object({ reason: z.string(), recovery: z.object({ hint: z.string() }) }),
-      }),
-    })
-    .parse(result.structuredContent);
-  const text = result.content
-    .filter((block) => block.type === 'text')
-    .map((block) => readCommonMark(block.text))
-    .join('\n');
-  return { error, text };
-};
+const wireError = (input: Record<string, unknown>) => runWireError(hashValueTool, input);
 
 /** The text a caller reads for an error: its message, recovery hint, and reason, in that order. */
 const wireTextOf = (error: {
@@ -925,7 +909,9 @@ describe('toolkit_hash_value checksum-line and prefixed expected', () => {
     ['words', 'not a digest!'],
     ['both base64 alphabets at once', 'LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmC-'],
     ['an unsupported tag', `SHA224 (hello.txt) = ${HELLO_SHA256_HEX}`],
-    ['an unsupported prefix', `sha3-256:${HELLO_SHA256_HEX}`],
+    ['an unknown prefix before a wrong-length digest', 'v0=deadbeef'],
+    ['an unsupported prefix before a wrong-length digest', 'sha3-256:deadbeef'],
+    ['a full Stripe-Signature header', `t=1492774577,v1=${HELLO_SHA256_HEX}`],
     ['a prefix with no digest', 'sha256:'],
     ['a tag with no digest', 'SHA256 (hello.txt) = '],
     ['a prefixed digest with trailing words', `sha256:${HELLO_SHA256_HEX} hello.txt`],
@@ -1193,6 +1179,15 @@ const EXPECTED_SHAPES: [string, (n: number) => string][] = [
   ['a tagged line repeating ") = " with no digest', (n) => `SHA256 (${') = '.repeat(n / 4)}!`],
   ['a tagged line of nested openers', (n) => `SHA2-256(${'('.repeat(n)}= x`],
   [
+    'an HMAC-tagged line repeating ")=" and digest characters before a refused end',
+    (n) => `HMAC-SHA2-256(${')=a'.repeat(n / 3)} !`,
+  ],
+  ['an unclosed HMAC-tagged line of nested openers', (n) => `HMAC-SHA2-256(${'('.repeat(n)}= x`],
+  [
+    'an HMAC-tagged line with a blank run before a refused character',
+    (n) => `HMAC-SHA2-256(f)=${' '.repeat(n)}\f!`,
+  ],
+  [
     'a tagged line with a blank run before a refused character',
     (n) => `SHA256 (f) =${' '.repeat(n)}\f!`,
   ],
@@ -1206,7 +1201,24 @@ const EXPECTED_SHAPES: [string, (n: number) => string][] = [
   ['two long hex halves', (n) => `${'a'.repeat(n / 2)} ${'b'.repeat(n / 2)}`],
   ['hex groups ending in a non-hex token', (n) => `${'ab \t'.repeat(n / 4)}x`],
   ['a prefix then a blank run before a refused character', (n) => `sha256:${' '.repeat(n)}\f!`],
+  [
+    'a hyphenated prefix then a blank run before a refused character',
+    (n) => `SHA-256:${' '.repeat(n)}\f!`,
+  ],
   ['a prefix then a digest run before trailing words', (n) => `sha256=${'a'.repeat(n)} !`],
+  [
+    'an overlong unknown prefix label before a digest',
+    (n) => `${'a'.repeat(n)}=${HELLO_SHA256_HEX}`,
+  ],
+  [
+    'an unknown prefix then a blank run before a refused character',
+    (n) => `v0=${' '.repeat(n)}\f!`,
+  ],
+  ['an unknown prefix then a digest run before trailing words', (n) => `v0=${'a'.repeat(n)} !`],
+  [
+    'a max-length unknown prefix then a blank run before a refused character',
+    (n) => `${'a'.repeat(32)}:${' \t'.repeat(n / 2)}\f!`,
+  ],
   ['many SRI entries', (n) => 'sha256-AAAA '.repeat(n / 12)],
   ['a long bare base64 run', (n) => 'A+'.repeat(n / 2)],
   ['a long bare base64url run', (n) => 'A-'.repeat(n / 2)],
@@ -1759,6 +1771,419 @@ describe('toolkit_hash_value base64url digestEncoding', () => {
       expect(generated.digest).not.toMatch(/[+/=]/);
       const compared = await run({ value: 'payload', algorithm, expected: generated.digest });
       expect(compared.matches).toBe(true);
+    },
+  );
+});
+
+/** HMAC of "hello" keyed by "k" in the requested encoding, from node:crypto. */
+const helloHmac = (algorithm: HashAlgorithm, encoding: 'hex' | 'base64' | 'base64url' = 'hex') =>
+  createHmac(algorithm, 'k').update('hello').digest(encoding);
+
+/** The `expected_hmac_without_secret` error a caller reads on the wire. */
+const HMAC_WITHOUT_SECRET_ERROR = {
+  code: JsonRpcErrorCode.ValidationError,
+  message: 'expected is an HMAC-tagged line, which carries an HMAC, and no secret was supplied.',
+  data: {
+    reason: 'expected_hmac_without_secret',
+    recovery: {
+      hint: 'Supply secret (and secretEncoding if the key is not UTF-8) to check the HMAC, or pass a plain digest instead.',
+    },
+  },
+};
+
+describe('toolkit_hash_value HMAC-tagged expected lines', () => {
+  /**
+   * Exact lines printed for a file holding "hello" keyed by "k" by OpenSSL 4.1
+   * (`openssl dgst -<alg> -hmac k hello.txt` and `-mac hmac -macopt key:k`) and
+   * LibreSSL 3.3 (`/usr/bin/openssl dgst -<alg> -hmac k hello.txt`).
+   */
+  it.each([
+    ['OpenSSL 4.1 / LibreSSL md5', 'md5', `HMAC-MD5(hello.txt)= ${helloHmac('md5')}`],
+    ['OpenSSL 4.1 / LibreSSL sha1', 'sha1', `HMAC-SHA1(hello.txt)= ${helloHmac('sha1')}`],
+    ['OpenSSL 4.1 sha256', 'sha256', `HMAC-SHA2-256(hello.txt)= ${helloHmac('sha256')}`],
+    ['OpenSSL 4.1 sha384', 'sha384', `HMAC-SHA2-384(hello.txt)= ${helloHmac('sha384')}`],
+    ['OpenSSL 4.1 sha512', 'sha512', `HMAC-SHA2-512(hello.txt)= ${helloHmac('sha512')}`],
+    ['LibreSSL 3.3 sha256', 'sha256', `HMAC-SHA256(hello.txt)= ${helloHmac('sha256')}`],
+    ['LibreSSL 3.3 sha384', 'sha384', `HMAC-SHA384(hello.txt)= ${helloHmac('sha384')}`],
+    ['LibreSSL 3.3 sha512', 'sha512', `HMAC-SHA512(hello.txt)= ${helloHmac('sha512')}`],
+  ] as const)('matches a %s HMAC-tagged line with secret', async (_label, algorithm, expected) => {
+    const result = await run({ algorithm, value: 'hello', secret: 'k', expected });
+    expect(result).toEqual({ algorithm, operation: 'compare', hmac: true, matches: true });
+  });
+
+  it.each([
+    ['lowercase OpenSSL tag', `hmac-sha2-256(hello.txt)= ${HELLO_HMAC_SHA256_HEX}`],
+    ['lowercase LibreSSL tag', `hmac-sha256(hello.txt)= ${HELLO_HMAC_SHA256_HEX}`],
+    ['spaces around parens and equals', `HMAC-SHA256 (hello.txt) = ${HELLO_HMAC_SHA256_HEX}`],
+    ['no spaces around equals', `HMAC-SHA2-256(hello.txt)=${HELLO_HMAC_SHA256_HEX}`],
+    ['a leading backslash', `\\HMAC-SHA2-256(back\\\\slash.txt)= ${HELLO_HMAC_SHA256_HEX}`],
+    [
+      'a file name with spaces, parens, and " = "',
+      `HMAC-SHA2-256(my file (1) = b.txt)= ${HELLO_HMAC_SHA256_HEX}`,
+    ],
+    ['uppercase hex', `HMAC-SHA2-256(hello.txt)= ${HELLO_HMAC_SHA256_HEX.toUpperCase()}`],
+    ['base64 digest', `HMAC-SHA2-256(hello.txt)= ${helloHmac('sha256', 'base64')}`],
+    ['base64url digest', `HMAC-SHA2-256(hello.txt)= ${helloHmac('sha256', 'base64url')}`],
+  ])('matches HMAC-SHA256("hello") written with %s', async (_label, expected) => {
+    expect(await verdictOf('sha256', expected, 'k')).toBe(true);
+  });
+
+  it('reports matches:false for an HMAC-tagged line over other data or wrong secret', async () => {
+    const line = `HMAC-SHA2-256(hello.txt)= ${HELLO_HMAC_SHA256_HEX}`;
+    expect(await run({ value: 'world', secret: 'k', expected: line })).toEqual({
+      algorithm: 'sha256',
+      operation: 'compare',
+      hmac: true,
+      matches: false,
+    });
+    expect(await verdictOf('sha256', line, 'wrong')).toBe(false);
+  });
+
+  it('still refuses OpenSSL stdin SHA2-256(stdin)= with secret as expected_plain_with_secret', async () => {
+    // OpenSSL 4.x prints plain `SHA2-256(stdin)= <hmac>` when reading stdin;
+    // indistinguishable from a plain digest, so it stays refused with secret.
+    expect(await verdictOf('sha256', `SHA2-256(stdin)= ${HELLO_HMAC_SHA256_HEX}`, 'k')).toBe(
+      'expected_plain_with_secret',
+    );
+  });
+
+  it.each([
+    ['OpenSSL md5', 'md5', `HMAC-MD5(hello.txt)= ${helloHmac('md5')}`],
+    ['OpenSSL sha1', 'sha1', `HMAC-SHA1(hello.txt)= ${helloHmac('sha1')}`],
+    ['OpenSSL sha256', 'sha256', `HMAC-SHA2-256(hello.txt)= ${helloHmac('sha256')}`],
+    ['OpenSSL sha384', 'sha384', `HMAC-SHA2-384(hello.txt)= ${helloHmac('sha384')}`],
+    ['OpenSSL sha512', 'sha512', `HMAC-SHA2-512(hello.txt)= ${helloHmac('sha512')}`],
+    ['LibreSSL sha256', 'sha256', `HMAC-SHA256(hello.txt)= ${helloHmac('sha256')}`],
+    ['lowercase tag', 'sha256', `hmac-sha2-256(hello.txt)= ${helloHmac('sha256')}`],
+    ['leading backslash', 'sha256', `\\HMAC-SHA256 (hello.txt) = ${helloHmac('sha256')}`],
+  ] as const)(
+    'refuses a %s HMAC-tagged line without secret (or with empty secret) as expected_hmac_without_secret',
+    async (_label, algorithm, expected) => {
+      expect(await verdictOf(algorithm, expected)).toBe('expected_hmac_without_secret');
+      expect(await verdictOf(algorithm, expected, '')).toBe('expected_hmac_without_secret');
+    },
+  );
+
+  it.each([
+    [
+      'an HMAC tag naming sha512',
+      'expected_algorithm_mismatch',
+      `HMAC-SHA2-512(hello.txt)= ${helloHmac('sha512')}`,
+    ],
+    [
+      'an HMAC-SHA256 tag over a sha1-sized digest',
+      'expected_length_mismatch',
+      `HMAC-SHA2-256(hello.txt)= ${helloHmac('sha1')}`,
+    ],
+    [
+      'an HMAC tag with an unreadable mixed-alphabet digest',
+      'expected_malformed',
+      'HMAC-SHA2-256(hello.txt)= a+b-c',
+    ],
+  ])(
+    'refuses %s without secret before reading its digest (%s with secret)',
+    async (_label, withSecretReason, expected) => {
+      expect(await verdictOf('sha256', expected)).toBe('expected_hmac_without_secret');
+      expect(await verdictOf('sha256', expected, 'k')).toBe(withSecretReason);
+    },
+  );
+
+  it('with secret, reports expected_algorithm_mismatch on an HMAC tag for another algorithm and the hint leads to a match', async () => {
+    for (const expected of [
+      `HMAC-SHA2-512(hello.txt)= ${helloHmac('sha512')}`,
+      `HMAC-SHA512(hello.txt)= ${helloHmac('sha512')}`,
+    ]) {
+      const error = errorOf({ algorithm: 'sha256', value: 'hello', secret: 'k', expected });
+      expect(error.data.reason).toBe('expected_algorithm_mismatch');
+      expect(error.message).toContain('sha512');
+      expect(error.data.recovery.hint).toContain('algorithm sha512');
+      const algorithm = /algorithm (\w+)/.exec(error.data.recovery.hint)?.[1];
+      expect(await verdictOf(algorithm as string, expected, 'k')).toBe(true);
+    }
+  });
+
+  it('with secret, reports expected_length_mismatch on a wrong-length HMAC tag without suggesting another algorithm', () => {
+    const error = errorOf({
+      algorithm: 'sha256',
+      value: 'hello',
+      secret: 'k',
+      expected: `HMAC-SHA2-256(hello.txt)= ${helloHmac('sha1')}`,
+    });
+    expect(error.data.reason).toBe('expected_length_mismatch');
+    expect(error.data.recovery.hint).not.toContain('algorithm sha1');
+  });
+
+  it('reports invalid_secret_encoding and expected_without_compare before HMAC-tag checks', () => {
+    expect(
+      reasonOf({
+        value: 'hello',
+        secret: 'zz',
+        secretEncoding: 'hex',
+        expected: `HMAC-SHA2-256(hello.txt)= ${HELLO_HMAC_SHA256_HEX}`,
+      }),
+    ).toBe('invalid_secret_encoding');
+    expect(
+      reasonOf({
+        operation: 'generate',
+        value: 'hello',
+        expected: `HMAC-SHA2-256(hello.txt)= ${HELLO_HMAC_SHA256_HEX}`,
+      }),
+    ).toBe('expected_without_compare');
+  });
+
+  it('still refuses multi-line HMAC-tagged lines as expected_malformed', async () => {
+    const multiline = `HMAC-SHA2-256(a)= ${HELLO_HMAC_SHA256_HEX}\nHMAC-SHA2-256(b)= ${HELLO_HMAC_SHA256_HEX}`;
+    expect(await verdictOf('sha256', multiline)).toBe('expected_malformed');
+    expect(await verdictOf('sha256', multiline, 'k')).toBe('expected_malformed');
+  });
+
+  it('puts expected_hmac_without_secret on the wire on both surfaces', async () => {
+    const { error, text } = await wireError({
+      value: 'hello',
+      expected: `HMAC-SHA2-256(hello.txt)= ${HELLO_HMAC_SHA256_HEX}`,
+    });
+    expect(error).toEqual(HMAC_WITHOUT_SECRET_ERROR);
+    expect(text).toBe(wireTextOf(error));
+  });
+
+  it('returns an HMAC-tagged compare on both surfaces and never echoes secret', async () => {
+    const expected = `HMAC-SHA2-256(hello.txt)= ${createHmac('sha256', CANARY_SECRET).update('hello').digest('hex')}`;
+    const result = await runToolContract(hashValueTool, {
+      value: 'hello',
+      secret: CANARY_SECRET,
+      expected,
+    } as never);
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      algorithm: 'sha256',
+      operation: 'compare',
+      hmac: true,
+      matches: true,
+    });
+    const text = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => readCommonMark(block.text))
+      .join('\n');
+    expect(text).toBe(
+      '⟨strong⟩Algorithm:⟨/strong⟩ sha256 | ⟨strong⟩Operation:⟨/strong⟩ compare | ⟨strong⟩HMAC:⟨/strong⟩ yes, keyed with secret\n⟨strong⟩Matches:⟨/strong⟩ yes — digest equals expected',
+    );
+    expect(JSON.stringify(result)).not.toContain(CANARY_SECRET);
+  });
+});
+
+/** The named-label `expected_malformed` error a caller reads on the wire. */
+const unknownPrefixError = (prefix: string, algorithm: HashAlgorithm) => ({
+  code: JsonRpcErrorCode.ValidationError,
+  message: `expected starts with unrecognized prefix "${prefix}" before a ${algorithm}-sized digest; only md5, sha1, sha256, sha384, and sha512 prefixes are stripped.`,
+  data: {
+    reason: 'expected_malformed',
+    recovery: {
+      hint: `If "${prefix}" wraps a ${algorithm} digest, pass only the digest after "${prefix}". Otherwise, this tool only strips md5, sha1, sha256, sha384, and sha512 prefixes.`,
+    },
+  },
+});
+
+describe('toolkit_hash_value hyphenated prefixes and unknown-label hints', () => {
+  it('matches the vendor-page SHA-256: <HEX> example for "hello world"', async () => {
+    const result = await run({
+      value: 'hello world',
+      expected: 'SHA-256: B94D27B9934D3E08A52E52D7DA7DABFAC484EFE37A5380EE9088F7ACE2EFCDE9',
+    });
+    expect(result).toEqual({ algorithm: 'sha256', operation: 'compare', matches: true });
+  });
+
+  it.each([
+    ['SHA-256: hex', 'sha256', `SHA-256: ${HELLO_SHA256_HEX}`],
+    ['sha-256=hex', 'sha256', `sha-256=${HELLO_SHA256_HEX}`],
+    ['SHA-256:\\thex', 'sha256', `SHA-256:\t${HELLO_SHA256_HEX}`],
+    ['Sha-256: base64', 'sha256', `Sha-256: ${HELLO_SHA256_BASE64}`],
+    ['sha-256=base64url', 'sha256', `sha-256=${HELLO_SHA256_BASE64URL}`],
+    ['SHA-1:hex', 'sha1', `SHA-1:${HELLO_SHA1_HEX}`],
+    ['sha-1= hex', 'sha1', `sha-1= ${HELLO_SHA1_HEX}`],
+    ['SHA-384: base64', 'sha384', `SHA-384: ${digestOf('sha384', 'hello').toString('base64')}`],
+    ['SHA-512=base64url', 'sha512', `SHA-512=${digestOf('sha512', 'hello').toString('base64url')}`],
+  ] as const)('matches plain %s under its algorithm', async (_label, algorithm, expected) => {
+    expect(await verdictOf(algorithm, expected)).toBe(true);
+  });
+
+  it.each([
+    ['SHA-256=hex', 'sha256', `SHA-256=${helloHmac('sha256')}`],
+    ['SHA-256: base64', 'sha256', `SHA-256: ${helloHmac('sha256', 'base64')}`],
+    ['sha-1=hex', 'sha1', `sha-1=${helloHmac('sha1')}`],
+    ['SHA-384: base64url', 'sha384', `SHA-384: ${helloHmac('sha384', 'base64url')}`],
+    ['SHA-512: hex', 'sha512', `SHA-512: ${helloHmac('sha512')}`],
+  ] as const)(
+    'matches HMAC %s with secret under its algorithm',
+    async (_label, algorithm, expected) => {
+      expect(await verdictOf(algorithm, expected, 'k')).toBe(true);
+    },
+  );
+
+  it('reports matches:false for a hyphenated prefix over other data', async () => {
+    expect(
+      await verdictOf('sha256', `SHA-256: ${digestOf('sha256', 'world').toString('hex')}`),
+    ).toBe(false);
+  });
+
+  it.each([
+    ['SHA-512:', `SHA-512: ${HELLO_SHA512_HEX}`, 'sha512'],
+    ['SHA-1=', `SHA-1=${HELLO_SHA1_HEX}`, 'sha1'],
+  ])(
+    'throws expected_algorithm_mismatch for %s under sha256 and the hint leads to a match',
+    async (_label, expected, named) => {
+      const error = errorOf({ algorithm: 'sha256', value: 'hello', expected });
+      expect(error.data.reason).toBe('expected_algorithm_mismatch');
+      expect(error.message).toContain(named);
+      expect(error.data.recovery.hint).toContain(`algorithm ${named}`);
+      const algorithm = /algorithm (\w+)/.exec(error.data.recovery.hint)?.[1];
+      expect(await verdictOf(algorithm as string, expected)).toBe(true);
+    },
+  );
+
+  it('throws expected_length_mismatch for SHA-256: <sha1-hex> without suggesting sha1', () => {
+    const error = errorOf({
+      algorithm: 'sha256',
+      value: 'hello',
+      expected: `SHA-256: ${HELLO_SHA1_HEX}`,
+    });
+    expect(error.data.reason).toBe('expected_length_mismatch');
+    expect(error.data.recovery.hint).not.toContain('algorithm sha1');
+  });
+
+  it('returns a hyphenated-prefix compare on both surfaces', async () => {
+    const result = await runToolContract(hashValueTool, {
+      value: 'hello',
+      expected: `SHA-256: ${HELLO_SHA256_HEX.toUpperCase()}`,
+    } as never);
+    expect(result.structuredContent).toEqual({
+      algorithm: 'sha256',
+      operation: 'compare',
+      matches: true,
+    });
+    const text = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => readCommonMark(block.text))
+      .join('\n');
+    expect(text).toBe(
+      '⟨strong⟩Algorithm:⟨/strong⟩ sha256 | ⟨strong⟩Operation:⟨/strong⟩ compare\n⟨strong⟩Matches:⟨/strong⟩ yes — digest equals expected',
+    );
+  });
+
+  it.each([
+    ['Slack v0= plain', 'sha256', 'v0=', `v0=${HELLO_SHA256_HEX}`, undefined],
+    ['Stripe v1= plain', 'sha256', 'v1=', `v1=${HELLO_SHA256_HEX}`, undefined],
+    ['Slack v0= with secret', 'sha256', 'v0=', `v0=${HELLO_HMAC_SHA256_HEX}`, CANARY_SECRET],
+    ['Stripe v1= with secret', 'sha256', 'v1=', `v1=${HELLO_HMAC_SHA256_HEX}`, CANARY_SECRET],
+    ['v0= with base64 digest', 'sha256', 'v0=', `v0=${HELLO_SHA256_BASE64}`, undefined],
+    [
+      'label with underscore and space after colon',
+      'sha256',
+      'sig_v1:',
+      `sig_v1: ${HELLO_SHA256_BASE64URL}`,
+      undefined,
+    ],
+    [
+      'unsupported sha3-256: prefix',
+      'sha256',
+      'sha3-256:',
+      `sha3-256:${HELLO_SHA256_HEX}`,
+      undefined,
+    ],
+    ['v0= under sha1', 'sha1', 'v0=', `v0=${HELLO_SHA1_HEX}`, undefined],
+    ['v0= under md5', 'md5', 'v0=', `v0=${HELLO_MD5_HEX}`, undefined],
+  ] as const)(
+    'names %s (%s) in expected_malformed on both surfaces and never leaks secret',
+    async (_label, algorithm, prefix, expected, secret) => {
+      const input = secret
+        ? { algorithm, value: 'hello', secret, expected }
+        : { algorithm, value: 'hello', expected };
+      const { error, text } = await wireError(input);
+      expect(error).toEqual(unknownPrefixError(prefix, algorithm));
+      expect(text).toBe(wireTextOf(error));
+      if (secret) {
+        expect(JSON.stringify(await runToolContract(hashValueTool, input as never))).not.toContain(
+          CANARY_SECRET,
+        );
+      }
+    },
+  );
+
+  it('matches once the caller strips v0= as the named-label hint advises', async () => {
+    const header = `v0=${HELLO_HMAC_SHA256_HEX}`;
+    const { error } = await wireError({ value: 'hello', secret: 'k', expected: header });
+    expect(error.data.reason).toBe('expected_malformed');
+    expect(error.data.recovery.hint).toContain('"v0="');
+    expect(await verdictOf('sha256', header.slice('v0='.length), 'k')).toBe(true);
+  });
+
+  it.each([
+    ['wrong-length unknown label', 'sha256', `v0=${HELLO_SHA1_HEX}`],
+    ['label longer than 32 characters', 'sha256', `${'a'.repeat(33)}=${HELLO_SHA256_HEX}`],
+    ['label starting with a digit', 'sha256', `0v=${HELLO_SHA256_HEX}`],
+    ['unknown label with trailing words', 'sha256', `v0=${HELLO_SHA256_HEX} extra`],
+  ] as const)(
+    'keeps the generic expected_malformed recovery for %s',
+    async (_label, algorithm, expected) => {
+      const { error, text } = await wireError({ algorithm, value: 'hello', expected });
+      expect(error.data.reason).toBe('expected_malformed');
+      expect(error.data.recovery.hint).toBe(
+        'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, or a prefixed digest such as sha256:<hex>.',
+      );
+      expect(text).toBe(wireTextOf(error));
+    },
+  );
+
+  it('still matches a bare md5 base64 digest ending in "==" without tripping UNKNOWN_PREFIX', async () => {
+    // md5("hello") in base64 is "XUFAKrxLKna5cZ2REBfFkg==" (22 letters + "==").
+    const md5Base64 = digestOf('md5', 'hello').toString('base64');
+    expect(md5Base64).toMatch(/^[A-Za-z][A-Za-z0-9._-]{21}==$/);
+    expect(await verdictOf('md5', md5Base64)).toBe(true);
+  });
+});
+
+describe('toolkit_hash_value UTF-16 surrogate validation', () => {
+  it('accepts valid UTF-16 surrogate pairs (emoji) in value and secret', async () => {
+    const plain = await run({ value: 'ab😀cd' });
+    expect(plain.digest).toBe(createHash('sha256').update('ab😀cd', 'utf8').digest('hex'));
+
+    const keyed = await run({ value: 'ab😀cd', secret: 'k😀s' });
+    expect(keyed.digest).toBe(
+      createHmac('sha256', Buffer.from('k😀s', 'utf8')).update('ab😀cd', 'utf8').digest('hex'),
+    );
+  });
+
+  it.each([
+    ['lone high surrogate', 'ab\ud800cd'],
+    ['lone low surrogate', 'ab\udfffcd'],
+    ['reversed surrogate pair', 'ab\udfff\ud800cd'],
+  ] as const)(
+    'rejects %s in utf8 value with invalid_input_encoding on both surfaces',
+    async (_label, value) => {
+      const { error, text } = await wireError({ value });
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data.reason).toBe('invalid_input_encoding');
+      expect(error.data.recovery.hint).toMatch(/UTF-8|surrogate/i);
+      expect(text).toContain(error.message);
+      expect(text).toContain(error.data.recovery.hint);
+    },
+  );
+
+  it.each([
+    ['lone high surrogate', `${CANARY_SECRET}\ud800`],
+    ['lone low surrogate', `${CANARY_SECRET}\udfff`],
+    ['reversed surrogate pair', `${CANARY_SECRET}\udfff\ud800`],
+  ] as const)(
+    'rejects %s in utf8 secret with invalid_secret_encoding and never echoes secret',
+    async (_label, secret) => {
+      const input = { value: 'abc', secret };
+      const raw = await runToolContract(hashValueTool, input as never);
+      const { error, text } = await wireError(input);
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data.reason).toBe('invalid_secret_encoding');
+      expect(error.data.recovery.hint).toMatch(/secretEncoding/);
+      expect(text).toContain(error.message);
+      expect(text).toContain(error.data.recovery.hint);
+      expect(JSON.stringify(raw)).not.toContain(CANARY_SECRET);
     },
   );
 });

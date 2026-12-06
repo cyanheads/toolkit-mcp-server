@@ -25,9 +25,13 @@ const DIGEST_BYTES: Record<Algorithm, number> = {
 /** The algorithms Subresource Integrity defines; `<algorithm>-<base64>` exists only for these. */
 const SRI_ALGORITHMS: ReadonlySet<Algorithm> = new Set(['sha256', 'sha384', 'sha512']);
 
-/** The bytes `value` holds in `encoding`, or `undefined` when it is not valid in that encoding. */
+/**
+ * The bytes `value` holds in `encoding`, or `undefined` when it is not valid in
+ * that encoding (including unpaired UTF-16 surrogates under `utf8`).
+ */
 function decodeBytes(value: string, encoding: 'utf8' | BinaryEncoding): Buffer | undefined {
-  return encoding === 'utf8' ? Buffer.from(value, 'utf8') : decodeStrict(value, encoding);
+  if (encoding === 'utf8') return value.isWellFormed() ? Buffer.from(value, 'utf8') : undefined;
+  return decodeStrict(value, encoding);
 }
 
 /**
@@ -37,7 +41,9 @@ function decodeBytes(value: string, encoding: 'utf8' | BinaryEncoding): Buffer |
  * describes a mismatched length in the shape's own unit, for the error
  * message; `fits` names the algorithm an unlabeled digest of that length
  * belongs to, when there is one. `plainWithSecret` names a form that holds
- * only plain digests, met on an HMAC compare. `splitHex` is hex in
+ * only plain digests, met on an HMAC compare; `hmacWithoutSecret` is an
+ * `HMAC-`-tagged line met without `secret`. `unknownPrefix` is an
+ * unrecognized label before an `algorithm`-sized digest. `splitHex` is hex in
  * whitespace-separated groups that `isChecksumLine` does not read as a line.
  */
 type ParsedExpected =
@@ -45,7 +51,9 @@ type ParsedExpected =
   | { kind: 'malformed' }
   | { kind: 'multiline' }
   | { kind: 'splitHex' }
+  | { kind: 'unknownPrefix'; prefix: string }
   | { kind: 'plainWithSecret'; form: 'an SRI value' | 'a tagged checksum line' }
+  | { kind: 'hmacWithoutSecret' }
   | { kind: 'lengthMismatch'; found: string; fits?: Algorithm | undefined }
   | { kind: 'algorithmMismatch'; named: Algorithm[] };
 
@@ -57,16 +65,17 @@ const algorithmOfSize = (size: number): Algorithm | undefined =>
 const SRI_ENTRY = /^(sha256|sha384|sha512)-(.+)$/i;
 
 /**
- * A tagged checksum line: BSD `md5`, `--tag` output, and `openssl dgst`
- * (`SHA256 (<file>) = <digest>`, `SHA2-256(<file>)= <digest>`), with GNU's
- * leading `\` for an escaped file name. The greedy `.*` runs the file name to
- * the last `)` before the digest, so a name holding `(`, `)`, or ` = ` parses.
- * The digest class excludes `)`, `=` (bar trailing padding), and whitespace,
- * which keeps the match linear: each candidate `) =` is followed by a run
- * that stops at the next delimiter.
+ * A tagged checksum or HMAC line: BSD `md5`, `--tag` output, `openssl dgst`
+ * (`SHA256 (<file>) = <digest>`, `SHA2-256(<file>)= <digest>`), and `openssl
+ * dgst -hmac` / `-mac hmac` (`HMAC-SHA2-256(<file>)= <digest>`,
+ * `HMAC-SHA256(<file>)= <digest>`), with GNU's leading `\` for an escaped file
+ * name. The greedy `.*` runs the file name to the last `)` before the digest,
+ * so a name holding `(`, `)`, or ` = ` parses. The digest class excludes `)`,
+ * `=` (bar trailing padding), and whitespace, which keeps the match linear:
+ * each candidate `) =` is followed by a run that stops at the next delimiter.
  */
 const TAGGED_LINE =
-  /^\\?(md5|sha1|sha256|sha384|sha512|sha2-(?:256|384|512)) ?\(.*\) ?= ?([A-Za-z0-9+/_-]+={0,2})$/i;
+  /^\\?(hmac-)?(md5|sha1|sha256|sha384|sha512|sha2-(?:256|384|512)) ?\(.*\) ?= ?([A-Za-z0-9+/_-]+={0,2})$/i;
 
 /**
  * An untagged checksum line: `sha256sum`, `shasum`, `md5 -r`, `openssl dgst
@@ -108,13 +117,23 @@ function isChecksumLine(digest: string, name: string[]): boolean {
   return !DIGEST_HEX_LENGTHS.has(nameLength) && !DIGEST_HEX_LENGTHS.has(digest.length + nameLength);
 }
 
-/** A prefixed digest: `sha256:<digest>` (OCI, release assets) or `sha256=<digest>` (signature headers). */
-const PREFIXED = /^(md5|sha1|sha256|sha384|sha512)[:=][ \t]*(\S+)$/i;
+/**
+ * A prefixed digest: `sha256:<digest>` (OCI, release assets), `sha256=<digest>`
+ * (signature headers), or hyphenated vendor forms such as `SHA-256: <digest>`.
+ */
+const PREFIXED = /^(md5|sha-?(?:1|256|384|512))[:=][ \t]*(\S+)$/i;
 
-/** The algorithm a tag or prefix names, matched in any case; OpenSSL's `SHA2-256` is sha256. */
+/**
+ * An unrecognized label before a non-whitespace payload (such as Slack's `v0=`,
+ * Stripe's `v1=`, or unsupported algorithm prefixes like `sha3-256:`). Bounded
+ * label length plus disjoint `[ \t]*` and `\S+` classes keeps matching linear.
+ */
+const UNKNOWN_PREFIX = /^([A-Za-z][A-Za-z0-9._-]{0,31})([:=])[ \t]*(\S+)$/;
+
+/** The algorithm a tag or prefix names, matched in any case; `SHA-256` and OpenSSL's `SHA2-256` are sha256. */
 const algorithmNamed = (name: string): Algorithm =>
-  // The patterns admit only the supported names and OpenSSL's SHA2- spellings of them.
-  name.toLowerCase().replace('sha2-', 'sha') as Algorithm;
+  // The patterns admit only the supported names, their hyphenated SHA- spellings, and OpenSSL's SHA2- spellings.
+  name.toLowerCase().replace(/^sha2?-/, 'sha') as Algorithm;
 
 /**
  * Decode one bare digest by its shape: all hex digits is hex; otherwise
@@ -189,13 +208,14 @@ function readSri(tokens: string[], algorithm: Algorithm): ParsedExpected {
 /**
  * Read a trimmed `expected`, first form that fits: SRI (when the first token
  * is an entry); a line break (a whole checksum file, refused); a tagged
- * checksum line; an untagged checksum line, as `isChecksumLine` reads one,
- * the hex groups it refuses being split hex; a prefixed digest; a bare digest.
- * On an HMAC compare (`hmac`), SRI and a tagged line are refused before their
- * digest is read: both forms come only from plain-hash tools, while `openssl
- * dgst -hmac` tags its lines `HMAC-`, which the tagged pattern never matches.
- * Every pattern here runs over caller text with no length cap, so each pairs
- * adjacent quantifiers over disjoint classes and stays linear.
+ * checksum or HMAC line; an untagged checksum line, as `isChecksumLine` reads
+ * one, the hex groups it refuses being split hex; a prefixed digest; an
+ * unrecognized prefix label before an `algorithm`-sized digest; a bare digest.
+ * On an HMAC compare (`hmac`), SRI and a plain tagged line are refused before
+ * their digest is read; on a plain compare (`!hmac`), an `HMAC-`-tagged line
+ * is refused before its digest is read. Every pattern here runs over caller
+ * text with no length cap, so each pairs adjacent quantifiers over disjoint
+ * classes and stays linear.
  */
 function parseExpected(expected: string, algorithm: Algorithm, hmac: boolean): ParsedExpected {
   const tokens = expected.split(/\s+/);
@@ -205,8 +225,10 @@ function parseExpected(expected: string, algorithm: Algorithm, hmac: boolean): P
   if (/[\r\n]/.test(expected)) return { kind: 'multiline' };
   const tagged = TAGGED_LINE.exec(expected);
   if (tagged) {
-    if (hmac) return { kind: 'plainWithSecret', form: 'a tagged checksum line' };
-    return readDigest(tagged[2] as string, algorithm, algorithmNamed(tagged[1] as string));
+    const isHmacTag = tagged[1] !== undefined;
+    if (isHmacTag && !hmac) return { kind: 'hmacWithoutSecret' };
+    if (!isHmacTag && hmac) return { kind: 'plainWithSecret', form: 'a tagged checksum line' };
+    return readDigest(tagged[3] as string, algorithm, algorithmNamed(tagged[2] as string));
   }
   const line = CHECKSUM_LINE.exec(expected);
   if (line) {
@@ -219,13 +241,20 @@ function parseExpected(expected: string, algorithm: Algorithm, hmac: boolean): P
   if (prefixed) {
     return readDigest(prefixed[2] as string, algorithm, algorithmNamed(prefixed[1] as string));
   }
+  const unknown = UNKNOWN_PREFIX.exec(expected);
+  if (unknown) {
+    const digest = decodeDigest(unknown[3] as string);
+    if (digest && digest.size === DIGEST_BYTES[algorithm]) {
+      return { kind: 'unknownPrefix', prefix: `${unknown[1]}${unknown[2]}` };
+    }
+  }
   return tokens.length > 1 ? { kind: 'malformed' } : readDigest(expected, algorithm);
 }
 
 export const hashValueTool = tool('toolkit_hash_value', {
   title: 'toolkit-mcp-server: hash value',
   description:
-    'Generate a cryptographic digest or HMAC of a value, or verify a value against an expected digest. Set operation to "generate" for a digest, or "compare" to constant-time-check value against the expected digest — compare is timing-safe and avoids manual string equality checks. Omitting operation compares when expected is supplied and generates otherwise. Algorithm defaults to sha256; sha384 and sha512 are also secure, while md5 and sha1 are exposed ONLY for checksum and file-integrity compatibility and for verifying existing HMAC-SHA1 signatures, and must not be used for passwords, new signatures, or any other security purpose. Set secret to compute HMAC(algorithm, secret, value) instead of a plain digest, for generate and compare alike — the check behind webhook signatures such as GitHub\'s X-Hub-Signature-256 (pass the header value as expected) and HS256 JWT signatures; secretEncoding says how secret is written (utf8 default, hex, base64, or base64url for a JWK k), the result carries hmac: true, and the secret is never echoed back. digestEncoding selects the generated digest form: lowercase hex (default), base64, base64url (unpadded, the JWS signature form), or sri (<algorithm>-<base64>, the npm lockfile integrity and Subresource Integrity form, sha256/sha384/sha512 only, plain digests only). expected is recognized by its shape at the algorithm\'s digest length, so a published checksum can be pasted as-is: a bare hex, base64, or base64url digest; SRI, which may hold several space-separated entries as an npm integrity field can and matches when any entry for algorithm does; one checksum-file line as sha256sum, shasum, md5, or openssl dgst prints it (<hex>  <file>, or SHA256 (<file>) = <digest>); or a digest prefixed sha256: or sha256= (OCI and release-asset digests, webhook signature headers). A tag or prefix naming another algorithm fails rather than being ignored, a multi-line checksum file must be cut to the one line for the file, and with secret an SRI value or a tagged line fails, since both carry plain digests. inputEncoding controls how value is read before hashing (utf8 default, or hex/base64 for raw binary data) so binary blobs need no decode round-trip. The canonical use is matching a download against a vendor-published checksum or a lockfile integrity entry.',
+    'Generate a cryptographic digest or HMAC of a value, or verify a value against an expected digest. Set operation to "generate" for a digest, or "compare" to constant-time-check value against the expected digest — compare is timing-safe and avoids manual string equality checks. Omitting operation compares when expected is supplied and generates otherwise. Algorithm defaults to sha256; sha384 and sha512 are also secure, while md5 and sha1 are exposed ONLY for checksum and file-integrity compatibility and for verifying existing HMAC-SHA1 signatures, and must not be used for passwords, new signatures, or any other security purpose. Set secret to compute HMAC(algorithm, secret, value) instead of a plain digest, for generate and compare alike — the check behind webhook signatures such as GitHub\'s X-Hub-Signature-256 (pass the header value as expected) and HS256 JWT signatures; secretEncoding says how secret is written (utf8 default, hex, base64, or base64url for a JWK k), the result carries hmac: true, and the secret is never echoed back. digestEncoding selects the generated digest form: lowercase hex (default), base64, base64url (unpadded, the JWS signature form), or sri (<algorithm>-<base64>, the npm lockfile integrity and Subresource Integrity form, sha256/sha384/sha512 only, plain digests only). expected is recognized by its shape at the algorithm\'s digest length, so a published checksum can be pasted as-is: a bare hex, base64, or base64url digest; SRI, which may hold several space-separated entries as an npm integrity field can and matches when any entry for algorithm does; one checksum-file or HMAC line as sha256sum, shasum, md5, or openssl dgst prints it (<hex>  <file>, SHA256 (<file>) = <digest>, or HMAC-SHA2-256(<file>)= <digest>); or a digest prefixed sha256:, sha256=, or SHA-256: (OCI and release-asset digests, vendor pages, webhook signature headers). A tag or prefix naming another algorithm fails rather than being ignored, a multi-line checksum file must be cut to the one line for the file, an HMAC-tagged line fails without secret, and with secret an SRI value or a plain tagged line fails, since both carry plain digests. inputEncoding controls how value is read before hashing (utf8 default, or hex/base64 for raw binary data) so binary blobs need no decode round-trip. The canonical use is matching a download against a vendor-published checksum or a lockfile integrity entry.',
   annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
   input: z.object({
     operation: z
@@ -253,7 +282,7 @@ export const hashValueTool = tool('toolkit_hash_value', {
       .string()
       .optional()
       .describe(
-        'HMAC key. When non-empty, the digest is HMAC(algorithm, secret, value) instead of a plain hash, for generate and compare alike, so a compare then takes the HMAC itself as expected: an SRI value or a tagged checksum line carries a plain digest and is rejected. Read per secretEncoding and used exactly as sent, never trimmed; an empty string counts as absent. Never echoed in the result or in error messages.',
+        'HMAC key. When non-empty, the digest is HMAC(algorithm, secret, value) instead of a plain hash, for generate and compare alike, so a compare then takes the HMAC itself as expected: an SRI value or a plain tagged checksum line carries a plain digest and is rejected, whereas an HMAC-tagged openssl dgst -hmac line (HMAC-SHA2-256(<file>)= <digest>) is accepted only when secret is supplied. Read per secretEncoding and used exactly as sent, never trimmed; an empty string counts as absent. Never echoed in the result or in error messages.',
       ),
     secretEncoding: z
       .enum(['utf8', 'hex', 'base64', 'base64url'])
@@ -265,7 +294,7 @@ export const hashValueTool = tool('toolkit_hash_value', {
       .string()
       .optional()
       .describe(
-        'The digest to compare against, recognized from its shape at the algorithm\'s digest length: hex (any case), standard base64, or base64url, bare or prefixed as <algorithm>:<digest> or <algorithm>=<digest>; SRI (<algorithm>-<base64>); or one checksum-file line, <hex>  <file> (sha256sum, shasum, md5 -r) or SHA256 (<file>) = <digest> (BSD, --tag, openssl dgst). A string of only hex digits is always read as hex, and hex split by whitespace is rejected. A <hex>  <file> line whose file name is only hex digits is read as a line only when <hex> has a supported digest\'s length (32, 40, 64, 96, or 128 characters) and neither the name nor <hex> plus the name, whitespace removed, has one; otherwise it reads as split hex and is rejected, as an md5 line for an 8-character name is (pass its bare digest, or put * before the name). An SRI value may carry several space-separated entries: entries for other algorithms are skipped, and it matches when any entry for algorithm matches. A tag or prefix naming another algorithm is rejected, as is a whole multi-line checksum file, and with a non-empty secret so are SRI and a tagged line, which carry plain digests. Supplying it with operation omitted runs a compare; it is rejected with operation "generate".',
+        'The digest to compare against, recognized from its shape at the algorithm\'s digest length: hex (any case), standard base64, or base64url, bare or prefixed as <algorithm>:<digest> or <algorithm>=<digest> (including hyphenated SHA-1/SHA-256/SHA-384/SHA-512 prefixes); SRI (<algorithm>-<base64>); or one checksum-file or HMAC line, <hex>  <file> (sha256sum, shasum, md5 -r), SHA256 (<file>) = <digest> (BSD, --tag, openssl dgst), or HMAC-SHA2-256(<file>)= <digest> (openssl dgst -hmac). A string of only hex digits is always read as hex, and hex split by whitespace is rejected. A <hex>  <file> line whose file name is only hex digits is read as a line only when <hex> has a supported digest\'s length (32, 40, 64, 96, or 128 characters) and neither the name nor <hex> plus the name, whitespace removed, has one; otherwise it reads as split hex and is rejected, as an md5 line for an 8-character name is (pass its bare digest, or put * before the name). An SRI value may carry several space-separated entries: entries for other algorithms are skipped, and it matches when any entry for algorithm matches. A tag or prefix naming another algorithm is rejected, as is a whole multi-line checksum file; an HMAC-tagged line is rejected without a non-empty secret, and with a non-empty secret SRI and plain tagged lines are rejected, since they carry plain digests. Supplying it with operation omitted runs a compare; it is rejected with operation "generate".',
       ),
     inputEncoding: z
       .enum(['utf8', 'hex', 'base64'])
@@ -327,7 +356,7 @@ export const hashValueTool = tool('toolkit_hash_value', {
     {
       reason: 'expected_malformed',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'expected is not a digest in any form the tool reads, spans several lines (a whole checksum file), or is an SRI value holding a token that is not an SRI entry.',
+      when: 'expected is not a digest in any form the tool reads, carries an unrecognized prefix label before a digest, spans several lines (a whole checksum file), or is an SRI value holding a token that is not an SRI entry.',
       recovery:
         'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, or a prefixed digest such as sha256:<hex>.',
     },
@@ -353,6 +382,13 @@ export const hashValueTool = tool('toolkit_hash_value', {
         'Drop secret to check the plain digest, or pass the HMAC signature itself as expected, bare or prefixed as <algorithm>=<hex>.',
     },
     {
+      reason: 'expected_hmac_without_secret',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'operation is "compare", no secret was supplied, and expected is an HMAC-tagged line (HMAC-SHA2-256(<file>)= <digest>), which carries an HMAC, not a plain digest.',
+      recovery:
+        'Supply secret (and secretEncoding if the key is not UTF-8) to check the HMAC, or pass a plain digest instead.',
+    },
+    {
       reason: 'sri_unsupported_algorithm',
       code: JsonRpcErrorCode.ValidationError,
       when: 'digestEncoding is "sri" and algorithm is md5 or sha1, which SRI does not define.',
@@ -362,16 +398,16 @@ export const hashValueTool = tool('toolkit_hash_value', {
     {
       reason: 'invalid_input_encoding',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'value is not valid for the declared inputEncoding (e.g. non-hex characters with inputEncoding "hex").',
+      when: 'value is not valid for the declared inputEncoding (e.g. non-hex characters with inputEncoding "hex", or an unpaired UTF-16 surrogate with inputEncoding "utf8").',
       recovery:
-        'Input is not valid for the declared inputEncoding. Verify the encoding matches the byte representation.',
+        'Input is not valid for the declared inputEncoding. Verify the encoding matches the byte representation, or pass well-formed UTF-8 text without unpaired UTF-16 surrogates.',
     },
     {
       reason: 'invalid_secret_encoding',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'secret is not valid for the declared secretEncoding (e.g. non-hex characters with secretEncoding "hex").',
+      when: 'secret is not valid for the declared secretEncoding (e.g. non-hex characters with secretEncoding "hex", or an unpaired UTF-16 surrogate with secretEncoding "utf8").',
       recovery:
-        'Set secretEncoding to how secret is written: utf8 for a plain-text webhook secret, base64url for a JWK k value, or hex or base64 for raw key bytes.',
+        'Set secretEncoding to how secret is written: utf8 for well-formed plain-text webhook secrets (no unpaired UTF-16 surrogates), base64url for a JWK k value, or hex or base64 for raw key bytes.',
     },
     {
       reason: 'sri_with_secret',
@@ -415,14 +451,24 @@ export const hashValueTool = tool('toolkit_hash_value', {
 
     const data = decodeBytes(input.value, input.inputEncoding);
     if (!data) {
-      throw ctx.fail('invalid_input_encoding', `value is not valid ${input.inputEncoding}.`);
+      throw ctx.fail(
+        'invalid_input_encoding',
+        input.inputEncoding === 'utf8'
+          ? 'value is not valid utf8 text (contains an unpaired UTF-16 surrogate).'
+          : `value is not valid ${input.inputEncoding}.`,
+      );
     }
     let key: Buffer | undefined;
     if (secret !== undefined) {
       key = decodeBytes(secret, input.secretEncoding);
       // The message names the encoding only: the secret never reaches an error.
       if (!key) {
-        throw ctx.fail('invalid_secret_encoding', `secret is not valid ${input.secretEncoding}.`);
+        throw ctx.fail(
+          'invalid_secret_encoding',
+          input.secretEncoding === 'utf8'
+            ? 'secret is not valid utf8 text (contains an unpaired UTF-16 surrogate).'
+            : `secret is not valid ${input.secretEncoding}.`,
+        );
       }
     }
 
@@ -441,6 +487,23 @@ export const hashValueTool = tool('toolkit_hash_value', {
           {
             recovery: {
               hint: `Drop secret to check the plain digest, or pass the HMAC signature itself as expected, bare or prefixed as ${algorithm}=<hex>.`,
+            },
+          },
+        );
+      }
+      if (parsed.kind === 'hmacWithoutSecret') {
+        throw ctx.fail(
+          'expected_hmac_without_secret',
+          'expected is an HMAC-tagged line, which carries an HMAC, and no secret was supplied.',
+        );
+      }
+      if (parsed.kind === 'unknownPrefix') {
+        throw ctx.fail(
+          'expected_malformed',
+          `expected starts with unrecognized prefix "${parsed.prefix}" before a ${algorithm}-sized digest; only md5, sha1, sha256, sha384, and sha512 prefixes are stripped.`,
+          {
+            recovery: {
+              hint: `If "${parsed.prefix}" wraps a ${algorithm} digest, pass only the digest after "${parsed.prefix}". Otherwise, this tool only strips md5, sha1, sha256, sha384, and sha512 prefixes.`,
             },
           },
         );

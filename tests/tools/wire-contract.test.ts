@@ -58,6 +58,11 @@ describe('tool wire contract', () => {
       { operation: 'encode', encoding: 'hex', value: 'abc', outputEncoding: 'hex' },
       'output_encoding_not_applicable',
     ],
+    [
+      encodeValueTool,
+      { operation: 'encode', encoding: 'base64', value: 'ab\ud800cd' },
+      'invalid_text',
+    ],
     [hashValueTool, { operation: 'compare', value: 'abc' }, 'missing_expected'],
     [
       hashValueTool,
@@ -82,6 +87,11 @@ describe('tool wire contract', () => {
     ],
     [
       hashValueTool,
+      { value: 'abc', expected: `HMAC-SHA2-256(abc.txt)= ${'0'.repeat(64)}` },
+      'expected_hmac_without_secret',
+    ],
+    [
+      hashValueTool,
       { value: 'abc', algorithm: 'sha1', digestEncoding: 'sri' },
       'sri_unsupported_algorithm',
     ],
@@ -92,6 +102,7 @@ describe('tool wire contract', () => {
       'invalid_secret_encoding',
     ],
     [hashValueTool, { value: 'abc', secret: 'k', digestEncoding: 'sri' }, 'sri_with_secret'],
+    [generateQrTool, { data: 'ab\ud800cd' }, 'invalid_text'],
     [generateQrTool, { data: 'x'.repeat(2953), errorCorrection: 'M' }, 'data_too_large'],
     [
       generateQrTool,
