@@ -4,7 +4,7 @@ description: Gates for the toolkit_* tools. Use when checking a download checksu
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -48,11 +48,13 @@ Other published forms:
 
 **Secret encoding.** A secret supplied as hex, base64, or base64url needs `secretEncoding`. Otherwise the HMAC is keyed on the text of the encoding.
 
-**Pass only the signature token as `expected`.** The tool accepts `<algorithm>:` and `<algorithm>=` prefixes and a single untagged checksum-file line (`<hex> *<file>`, as `openssl dgst -r -hmac` prints it). With `secret`, an SRI value or a tagged line (`SHA256 (<file>) = …`) fails, since those forms carry plain digests. Strip other wrappers yourself: Stripe's `t=…,v1=` and Slack's `v0=`.
+**Pass only the signature token as `expected`.** The tool accepts `<algorithm>:` and `<algorithm>=` prefixes (including hyphenated `SHA-256:`), a single untagged checksum-file line (`<hex> *<file>`, as `openssl dgst -r -hmac` prints it), and an `HMAC-`-tagged line (`HMAC-SHA2-256(<file>)= <digest>`, as `openssl dgst -hmac` prints for files — which requires `secret` and fails `expected_hmac_without_secret` without one). With `secret`, an SRI value or a plain tagged line (`SHA256 (<file>) = …`, including OpenSSL 4's `SHA2-256(stdin)= …`) fails `expected_plain_with_secret`, since those forms carry plain digests. Strip non-algorithm wrappers yourself: Stripe's `t=…,v1=` and Slack's `v0=`.
 
 **Secrets travel to the server.** `secret` and `value` go to whichever server this connection reaches. On a remote instance, use a test secret, or ask the user before sending a production signing secret. A local install keeps the secret on the machine.
 
 ### Encoding
+
+**Use `form` for query strings and HTML form bodies, `url` for URI components.** `url` is pure percent-encoding and keeps `+` literal; `form` (`application/x-www-form-urlencoded`) maps space ↔ `+` and percent-escapes `!'()~`.
 
 **To move bytes between encodings, decode from the source encoding with `outputEncoding` set to the target.** `encode` reads `value` as UTF-8 text, so encoding a hex digest to base64 returns the base64 of its 64 characters (88 characters long, not 44), and no error flags it.
 

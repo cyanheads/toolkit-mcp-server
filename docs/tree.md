@@ -1,6 +1,6 @@
 # toolkit-mcp-server - Directory Structure
 
-Generated on: 2026-11-04 05:22:30
+Generated on: 2026-12-06 02:54:10
 
 ```text
 toolkit-mcp-server/
@@ -173,7 +173,8 @@ toolkit-mcp-server/
 ├── tests/
 │   ├── helpers/
 │   │   ├── commonmark.ts
-│   │   └── json-response.ts
+│   │   ├── json-response.ts
+│   │   └── wire-error.ts
 │   ├── scripts/
 │   │   └── bundle-agent-docs.test.ts
 │   ├── services/
