@@ -1,7 +1,7 @@
 /**
  * @fileoverview toolkit_encode_value — encode or decode a value across
- * base64 / base64url / hex / URL. Pure compute over Buffer + URI functions;
- * always-on.
+ * base64 / base64url / hex / URL / form. Pure compute over Buffer + URI
+ * functions; always-on.
  * @module mcp-server/tools/definitions/encode-value.tool
  */
 
@@ -10,7 +10,8 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdown } from '@cyanheads/mcp-ts-core/utils';
 import { type BinaryEncoding, decodeStrict } from '@/utils/strict-decode.js';
 
-type Encoding = 'base64' | 'base64url' | 'hex' | 'url';
+const ENCODINGS = ['base64', 'base64url', 'hex', 'url', 'form'] as const;
+type Encoding = (typeof ENCODINGS)[number];
 
 /** How decoded bytes are returned: UTF-8 text, or the raw bytes re-encoded (base64url unpadded). */
 const OUTPUT_ENCODINGS = ['utf8', 'hex', 'base64', 'base64url'] as const;
@@ -26,9 +27,22 @@ const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 /** Raised when the source bytes decode cleanly but are not valid UTF-8 text. */
 class NotUtf8Error extends Error {}
 
-/** Encode UTF-8 text into the target encoding. */
+/**
+ * WHATWG `application/x-www-form-urlencoded` byte serializer: `0x20` → `+`,
+ * ASCII alphanumerics and `*-._` stay unescaped, and every other UTF-8 byte
+ * (including `!'()~`, which `encodeURIComponent` leaves literal) is uppercase
+ * `%XX`.
+ */
+function encodeForm(value: string): string {
+  return encodeURIComponent(value)
+    .replaceAll('%20', '+')
+    .replace(/[!'()~]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/** Encode well-formed UTF-8 text into the target encoding. */
 function encode(value: string, encoding: Encoding): string {
   if (encoding === 'url') return encodeURIComponent(value);
+  if (encoding === 'form') return encodeForm(value);
   return Buffer.from(value, 'utf8').toString(encoding);
 }
 
@@ -72,18 +86,22 @@ function decodeBytes(value: string, encoding: BinaryEncoding): Buffer {
  * `outputEncoding` is utf8 and they are not valid UTF-8.
  */
 function decode(value: string, encoding: Encoding, outputEncoding: OutputEncoding): string {
-  if (encoding === 'url' && outputEncoding === 'utf8') {
-    // decodeURIComponent keeps literal characters exactly as sent. With the
-    // escape syntax checked first, its only remaining failure is an escape
-    // sequence that is not UTF-8.
-    if (/%(?![0-9a-fA-F]{2})/.test(value)) throw new RangeError('not valid url');
-    try {
-      return decodeURIComponent(value);
-    } catch {
-      throw new NotUtf8Error();
+  if (encoding === 'url' || encoding === 'form') {
+    const percentEncoded = encoding === 'form' ? value.replaceAll('+', ' ') : value;
+    if (outputEncoding === 'utf8') {
+      // decodeURIComponent keeps literal characters exactly as sent. With the
+      // escape syntax checked first, its only remaining failure is an escape
+      // sequence that is not UTF-8.
+      if (/%(?![0-9a-fA-F]{2})/.test(percentEncoded)) throw new RangeError(`not valid ${encoding}`);
+      try {
+        return decodeURIComponent(percentEncoded);
+      } catch {
+        throw new NotUtf8Error();
+      }
     }
+    return percentDecodeBytes(percentEncoded).toString(outputEncoding);
   }
-  const bytes = encoding === 'url' ? percentDecodeBytes(value) : decodeBytes(value, encoding);
+  const bytes = decodeBytes(value, encoding);
   if (outputEncoding !== 'utf8') return bytes.toString(outputEncoding);
   try {
     return utf8Decoder.decode(bytes);
@@ -95,7 +113,7 @@ function decode(value: string, encoding: Encoding, outputEncoding: OutputEncodin
 export const encodeValueTool = tool('toolkit_encode_value', {
   title: 'toolkit-mcp-server: encode value',
   description:
-    'Encode or decode a value across base64, base64url, hex, or URL (percent) encoding, in either direction. Set operation to "encode" to transform raw UTF-8 text into the chosen encoding, or "decode" to recover the original bytes from an encoded value. Decoded bytes come back as UTF-8 text by default; set outputEncoding to "hex", "base64", or "base64url" (unpadded, the form JWK members, JWS signatures, and PKCE code challenges use) to receive them re-encoded instead, which is lossless for binary data and transcodes between encodings (a base64 digest to hex, or hex key bytes to base64url, for example). Decoding never substitutes replacement characters: bytes that are not valid UTF-8 text are reported as a recoverable error that points at outputEncoding. Whitespace in hex, base64, and base64url values is ignored, so line-wrapped MIME bodies and PEM bodies decode as-is (drop PEM\'s -----BEGIN/END----- lines, which are not base64). base64url uses the URL-safe alphabet (- and _ instead of + and /); url applies encodeURIComponent and percent-decoding. A value that is malformed for the chosen encoding is reported as a recoverable error, not a silent best-effort.',
+    'Encode or decode a value across base64, base64url, hex, URL (percent), or form (application/x-www-form-urlencoded) encoding, in either direction. Set operation to "encode" to transform well-formed UTF-8 text into the chosen encoding (unpaired UTF-16 surrogates are rejected with invalid_text rather than substituting U+FFFD), or "decode" to recover the original bytes from an encoded value. Decoded bytes come back as UTF-8 text by default; set outputEncoding to "hex", "base64", or "base64url" (unpadded, the form JWK members, JWS signatures, and PKCE code challenges use) to receive them re-encoded instead, which is lossless for binary data and transcodes between encodings (a base64 digest to hex, or hex key bytes to base64url, for example). Decoding never substitutes replacement characters: bytes that are not valid UTF-8 text are reported as a recoverable error that points at outputEncoding. Whitespace in hex, base64, and base64url values is ignored, so line-wrapped MIME bodies and PEM bodies decode as-is (drop PEM\'s -----BEGIN/END----- lines, which are not base64). base64url uses the URL-safe alphabet (- and _ instead of + and /); url applies encodeURIComponent and pure percent-decoding where "+" stays literal; use form for query strings and HTML form bodies where space encodes as "+", "+" decodes to space (with "%2B" for a literal "+"), and "!\'()~" are percent-escaped. A value that is malformed for the chosen encoding is reported as a recoverable error, not a silent best-effort.',
   annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
   input: z.object({
     operation: z
@@ -104,12 +122,14 @@ export const encodeValueTool = tool('toolkit_encode_value', {
         '"encode" transforms text into the encoding; "decode" recovers the bytes from an encoded value.',
       ),
     encoding: z
-      .enum(['base64', 'base64url', 'hex', 'url'])
-      .describe('The encoding to apply: base64, URL-safe base64url, hex, or URL percent-encoding.'),
+      .enum(ENCODINGS)
+      .describe(
+        'The encoding to apply: base64, URL-safe base64url, hex, url (encodeURIComponent / pure percent-encoding; "+" stays literal), or form (application/x-www-form-urlencoded for query strings and form bodies; space is "+" and "!\'()~" are percent-escaped).',
+      ),
     value: z
       .string()
       .describe(
-        'The value to transform — raw text for encode, an encoded string for decode. Whitespace is ignored when decoding hex, base64, or base64url; a url value is taken literally.',
+        'The value to transform — well-formed UTF-8 text for encode, an encoded string for decode. Whitespace is ignored when decoding hex, base64, or base64url; url and form values keep whitespace literal.',
       ),
     outputEncoding: z
       .enum(OUTPUT_ENCODINGS)
@@ -125,9 +145,7 @@ export const encodeValueTool = tool('toolkit_encode_value', {
    */
   inputAliases: { input: 'value', text: 'value', data: 'value' },
   output: z.object({
-    encoding: z
-      .enum(['base64', 'base64url', 'hex', 'url'])
-      .describe('The encoding that was applied.'),
+    encoding: z.enum(ENCODINGS).describe('The encoding that was applied.'),
     operation: z.enum(['encode', 'decode']).describe('The operation that was performed.'),
     outputEncoding: z
       .enum(OUTPUT_ENCODINGS)
@@ -158,6 +176,13 @@ export const encodeValueTool = tool('toolkit_encode_value', {
         "The decoded bytes are binary, not UTF-8 text. Retry with outputEncoding 'hex' or 'base64' to receive the raw bytes losslessly.",
     },
     {
+      reason: 'invalid_text',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'operation is "encode" and value contains an unpaired UTF-16 surrogate, which has no UTF-8 encoding.',
+      recovery:
+        'Pass well-formed UTF-8 text without unpaired UTF-16 surrogates, or verify the source string was not truncated mid-codepoint.',
+    },
+    {
       reason: 'output_encoding_not_applicable',
       code: JsonRpcErrorCode.ValidationError,
       when: 'operation is "encode" and outputEncoding was supplied; it selects how decoded bytes are returned.',
@@ -172,6 +197,12 @@ export const encodeValueTool = tool('toolkit_encode_value', {
         throw ctx.fail(
           'output_encoding_not_applicable',
           'outputEncoding is only valid when operation is "decode".',
+        );
+      }
+      if (!input.value.isWellFormed()) {
+        throw ctx.fail(
+          'invalid_text',
+          'value contains an unpaired UTF-16 surrogate and cannot be encoded as UTF-8.',
         );
       }
       ctx.log.info('Encode', { encoding: input.encoding });

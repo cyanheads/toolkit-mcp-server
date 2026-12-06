@@ -12,6 +12,7 @@ import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testi
 import { describe, expect, it } from 'vitest';
 import { encodeValueTool } from '@/mcp-server/tools/definitions/encode-value.tool.js';
 import { readCommonMark } from '../helpers/commonmark.js';
+import { runWireError } from '../helpers/wire-error.js';
 
 const run = (args: unknown) =>
   encodeValueTool.handler(
@@ -35,12 +36,13 @@ describe('toolkit_encode_value', () => {
     ['base64url', 'aGVsbG8gd29ybGQ'],
     ['hex', '68656c6c6f20776f726c64'],
     ['url', 'hello%20world'],
+    ['form', 'hello+world'],
   ])('encodes "hello world" to %s correctly', async (encoding, expected) => {
     const result = await run({ operation: 'encode', encoding, value: 'hello world' });
     expect(result.result).toBe(expected);
   });
 
-  it.each(['base64', 'base64url', 'hex', 'url'] as const)(
+  it.each(['base64', 'base64url', 'hex', 'url', 'form'] as const)(
     'round-trips through %s',
     async (encoding) => {
       const original = 'The quick brown fox: 1+1=2 & more!';
@@ -75,7 +77,7 @@ describe('toolkit_encode_value', () => {
   });
 
   it('round-trips an empty string through every encoding', async () => {
-    for (const encoding of ['base64', 'base64url', 'hex', 'url'] as const) {
+    for (const encoding of ['base64', 'base64url', 'hex', 'url', 'form'] as const) {
       const enc = await run({ operation: 'encode', encoding, value: '' });
       expect(enc.result).toBe('');
       const dec = await run({ operation: 'decode', encoding, value: '' });
@@ -375,25 +377,10 @@ describe('toolkit_encode_value byte-preserving decode', () => {
   ] as const)(
     'puts %j on the wire as %s with its recovery hint',
     async (input, reason, hintPattern) => {
-      const result = await runToolContract(encodeValueTool, input);
-      expect(result.isError).toBe(true);
-      const { error } = z
-        .object({
-          error: z.object({
-            code: z.number(),
-            message: z.string(),
-            data: z.object({ reason: z.string(), recovery: z.object({ hint: z.string() }) }),
-          }),
-        })
-        .parse(result.structuredContent);
+      const { error, text } = await runWireError(encodeValueTool, input);
       expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
       expect(error.data.reason).toBe(reason);
       expect(error.data.recovery.hint).toMatch(hintPattern);
-      // Error text renders Markdown-escaped; the parse reads it back as structuredContent carries it.
-      const text = result.content
-        .filter((block) => block.type === 'text')
-        .map((block) => readCommonMark(block.text))
-        .join('\n');
       expect(text).toContain(error.message);
       expect(text).toContain(error.data.recovery.hint);
       expect(text).toContain(reason);
@@ -495,5 +482,191 @@ describe('toolkit_encode_value base64url outputEncoding', () => {
     };
     expect(input.properties.outputEncoding?.enum).toEqual(['utf8', 'hex', 'base64', 'base64url']);
     expect(output.properties.outputEncoding?.enum).toEqual(['utf8', 'hex', 'base64', 'base64url']);
+  });
+});
+
+describe('toolkit_encode_value UTF-16 surrogate validation and form encoding', () => {
+  it('keeps "+" literal under url decode and round-trips valid emoji surrogate pairs', async () => {
+    const decUrl = await run({ operation: 'decode', encoding: 'url', value: 'q=hello+world%21' });
+    expect(decUrl.result).toBe('q=hello+world!');
+
+    for (const encoding of ['base64', 'base64url', 'hex', 'url', 'form'] as const) {
+      const enc = await run({ operation: 'encode', encoding, value: 'ab😀cd' });
+      const dec = await run({ operation: 'decode', encoding, value: enc.result });
+      expect(dec.result).toBe('ab😀cd');
+    }
+  });
+
+  it.each([
+    ['base64', 'lone high surrogate', 'ab\ud800cd'],
+    ['base64', 'lone low surrogate', 'ab\udfffcd'],
+    ['base64', 'reversed surrogate pair', 'ab\udfff\ud800cd'],
+    ['base64url', 'lone high surrogate', 'ab\ud800cd'],
+    ['hex', 'lone low surrogate', 'ab\udfffcd'],
+    ['url', 'lone high surrogate', 'ab\ud800cd'],
+    ['url', 'reversed surrogate pair', 'ab\udfff\ud800cd'],
+    ['form', 'lone high surrogate', 'ab\ud800cd'],
+    ['form', 'lone low surrogate', 'ab\udfffcd'],
+    ['form', 'reversed surrogate pair', 'ab\udfff\ud800cd'],
+  ] as const)(
+    'rejects %s encode with %s as invalid_text on both surfaces',
+    async (encoding, _label, value) => {
+      const { error, text } = await runWireError(encodeValueTool, {
+        operation: 'encode',
+        encoding,
+        value,
+      });
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data.reason).toBe('invalid_text');
+      expect(text).toContain(error.message);
+      expect(text).toContain(error.data.recovery.hint);
+      expect(text).toContain('invalid_text');
+    },
+  );
+
+  it('keeps literal characters on url utf8 decode, even a lone surrogate', async () => {
+    const dec = await run({ operation: 'decode', encoding: 'url', value: 'a\ud800b' });
+    expect(dec.result).toBe('a\ud800b');
+  });
+
+  it.each([
+    ['a b!', 'a+b%21'],
+    ["!'()*~-._", '%21%27%28%29*%7E-._'],
+    ['a b!~*', 'a+b%21%7E*'],
+    ['ñ 😀', '%C3%B1+%F0%9F%98%80'],
+    ['', ''],
+    ['hello world', 'hello+world'],
+  ] as const)('encodes %j under form as %j', async (value, expected) => {
+    const result = await run({ operation: 'encode', encoding: 'form', value });
+    expect(result).toEqual({ encoding: 'form', operation: 'encode', result: expected });
+  });
+
+  it('matches WHATWG URLSearchParams serialization for every ASCII code point', async () => {
+    for (let code = 0; code < 128; code++) {
+      const ch = String.fromCharCode(code);
+      const expected = new URLSearchParams([['k', ch]]).toString().slice(2);
+      const result = await run({ operation: 'encode', encoding: 'form', value: ch });
+      expect(result.result).toBe(expected);
+    }
+  });
+
+  it.each([
+    ['q=hello+world%21', 'q=hello world!'],
+    ['q=hello+world%21&s=1%2B1', 'q=hello world!&s=1+1'],
+    ['1%2B1+2', '1+1 2'],
+    ['', ''],
+    ['a+b c\n', 'a b c\n'],
+    ['%EF%BB%BFA', '\uFEFFA'],
+  ] as const)('decodes form %j to %j', async (value, expected) => {
+    const result = await run({ operation: 'decode', encoding: 'form', value });
+    expect(result).toEqual({
+      encoding: 'form',
+      operation: 'decode',
+      outputEncoding: 'utf8',
+      result: expected,
+    });
+  });
+
+  it.each([
+    ['hex', '6120ff'],
+    ['base64', 'YSD/'],
+    ['base64url', 'YSD_'],
+  ] as const)('decodes non-UTF-8 form bytes to %s losslessly', async (outputEncoding, expected) => {
+    const result = await run({
+      operation: 'decode',
+      encoding: 'form',
+      value: 'a+%FF',
+      outputEncoding,
+    });
+    expect(result).toEqual({
+      encoding: 'form',
+      operation: 'decode',
+      outputEncoding,
+      result: expected,
+    });
+  });
+
+  it('fails decode_not_utf8 on non-UTF-8 form bytes when outputEncoding is utf8', () => {
+    expect(reasonOf({ operation: 'decode', encoding: 'form', value: 'a+%FF' })).toBe(
+      'decode_not_utf8',
+    );
+  });
+
+  it.each([
+    ['lone percent', '%'],
+    ['truncated escape', 'a+%4'],
+    ['non-hex escape', 'a+%G1'],
+  ] as const)('fails decode_failed on form input with %s', (_label, value) => {
+    expect(reasonOf({ operation: 'decode', encoding: 'form', value })).toBe('decode_failed');
+  });
+
+  it('fails decode_failed on form input with a lone surrogate and binary outputEncoding', () => {
+    expect(
+      reasonOf({
+        operation: 'decode',
+        encoding: 'form',
+        value: 'a+\ud800b',
+        outputEncoding: 'hex',
+      }),
+    ).toBe('decode_failed');
+  });
+
+  it('rejects outputEncoding on form encode with output_encoding_not_applicable', () => {
+    expect(
+      reasonOf({ operation: 'encode', encoding: 'form', value: 'a b', outputEncoding: 'hex' }),
+    ).toBe('output_encoding_not_applicable');
+  });
+
+  it('returns form encode and decode on both surfaces through the contract runner', async () => {
+    const enc = await runToolContract(encodeValueTool, {
+      operation: 'encode',
+      encoding: 'form',
+      value: 'a b!~*',
+    });
+    expect(enc.isError).toBeFalsy();
+    expect(enc.structuredContent).toEqual({
+      encoding: 'form',
+      operation: 'encode',
+      result: 'a+b%21%7E*',
+    });
+    const encText = enc.content
+      .filter((block) => block.type === 'text')
+      .map((block) => readCommonMark(block.text))
+      .join('\n');
+    expect(encText).toBe(
+      '⟨strong⟩Encoded⟨/strong⟩ (operation: encode, encoding: form):\n\n⟨fence:a+b%21%7E*⟩',
+    );
+
+    const dec = await runToolContract(encodeValueTool, {
+      operation: 'decode',
+      encoding: 'form',
+      value: 'q=hello+world%21&s=1%2B1',
+    });
+    expect(dec.isError).toBeFalsy();
+    expect(dec.structuredContent).toEqual({
+      encoding: 'form',
+      operation: 'decode',
+      outputEncoding: 'utf8',
+      result: 'q=hello world!&s=1+1',
+    });
+    const decText = dec.content
+      .filter((block) => block.type === 'text')
+      .map((block) => readCommonMark(block.text))
+      .join('\n');
+    expect(decText).toBe(
+      '⟨strong⟩Decoded⟨/strong⟩ (operation: decode, encoding: form, outputEncoding: utf8):\n\n⟨fence:q=hello world!&s=1+1⟩',
+    );
+  });
+
+  it('advertises form in the encoding enum on input and output without adding it to outputEncoding', () => {
+    const input = z.toJSONSchema(encodeValueTool.input) as {
+      properties: Record<string, { enum?: unknown[] }>;
+    };
+    const output = z.toJSONSchema(encodeValueTool.output) as {
+      properties: Record<string, { enum?: unknown[] }>;
+    };
+    expect(input.properties.encoding?.enum).toEqual(['base64', 'base64url', 'hex', 'url', 'form']);
+    expect(output.properties.encoding?.enum).toEqual(['base64', 'base64url', 'hex', 'url', 'form']);
+    expect(input.properties.outputEncoding?.enum).toEqual(['utf8', 'hex', 'base64', 'base64url']);
   });
 });
