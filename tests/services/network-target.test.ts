@@ -106,12 +106,29 @@ describe('isPrivateOrReservedIp', () => {
 });
 
 describe('NetworkTargetSchema', () => {
-  it.each(['8.8.8.8', '203.0.113.7', '2001:4860:4860::8888', 'example.com', 'db.internal.corp'])(
-    'accepts valid target %s',
-    (t) => {
-      expect(NetworkTargetSchema.safeParse(t).success).toBe(true);
-    },
-  );
+  it.each([
+    '8.8.8.8',
+    '0.0.0.0',
+    '255.255.255.255',
+    '203.0.113.7',
+    '::1',
+    '::ffff:8.8.8.8',
+    '::ffff:7f00:1',
+    '2001:4860:4860::8888',
+    'example.com',
+    '1.2.3.com', // digit-leading non-final labels
+    '123.example.com',
+    '0.pool.ntp.org',
+    'xn--nxasmq6b.xn--p1ai', // punycode IDN
+    'sub.host.co.uk',
+    'db.internal.corp',
+    'a.b', // single-character labels
+    '1.a', // digit first label, letter final label
+    `a.${'b'.repeat(63)}`, // max 63-char final label
+    `${'a'.repeat(63)}.com`, // max 63-char leading label
+  ])('accepts valid target %s', (t) => {
+    expect(NetworkTargetSchema.safeParse(t).success).toBe(true);
+  });
 
   it.each([
     'metadata', // bare single-label — could alias an internal name
@@ -119,6 +136,31 @@ describe('NetworkTargetSchema', () => {
     '', // empty
     'has spaces.com',
     'http://example.com', // a URL, not a hostname/IP
+    'example.com.', // trailing-dot FQDN
+    'example.-com', // leading hyphen in label
+    'example.com-', // trailing hyphen in label
+    `a.${'b'.repeat(64)}`, // over 63-char final label
+    `${'a'.repeat(64)}.com`, // over 63-char leading label
+    '::ffff:8.8.8', // shortened IPv4 tail in IPv6
+    '::ffff:010.8.8.8', // leading-zero IPv4 tail in IPv6
+    '8.8.8', // 3-part shortened IPv4
+    '1.1', // 2-part shortened IPv4
+    '127.1', // 2-part loopback IPv4
+    '10.1', // 2-part RFC-1918 IPv4
+    '0.0', // 2-part zero IPv4
+    '8.8.0x8', // hex shortened IPv4
+    '127.0x1', // 2-part hex IPv4
+    '0x08.0x08.0x08.0x08', // 4-part hex IPv4
+    '0X08.0X08.0X08.0X08', // uppercase 4-part hex IPv4
+    '010.8.8.8', // leading-zero / octal first octet
+    '0177.0.0.1', // leading-zero / octal loopback
+    '8.8.8.010', // leading-zero / octal last octet
+    '0.0.0.00', // leading-zero last octet
+    '999.999.999.999', // out-of-range dotted quad
+    '256.0.0.1', // out-of-range first octet
+    'foo.123', // all-numeric final label
+    'foo.0x8', // hex-like digit-leading final label
+    'example.1a', // digit-leading final label
   ])('rejects invalid target %s', (t) => {
     expect(NetworkTargetSchema.safeParse(t).success).toBe(false);
   });

@@ -93,9 +93,45 @@ describe('toolkit_geolocate_ip', () => {
     '', // missing/empty
     'has spaces.com',
     'http://example.com', // a URL, not a target
-  ])('rejects invalid target %j at the schema boundary', (target) => {
+    '8.8.8', // non-canonical shortened IPv4
+    '1.1',
+    '127.1',
+    '8.8.0x8',
+    '010.8.8.8',
+    '0x08.0x08.0x08.0x08',
+    '8.8.8.010',
+    '999.999.999.999',
+    'foo.123',
+  ])('rejects invalid target %j at the schema boundary (scalar and batch)', (target) => {
     expect(geolocateIpTool.input.safeParse({ target }).success).toBe(false);
+    expect(geolocateIpTool.input.safeParse({ targets: ['8.8.8.8', target] }).success).toBe(false);
   });
+
+  it.each([
+    ['scalar', { target: '8.8.8' }],
+    ['batch', { targets: ['8.8.8.8', '1.1'] }],
+  ] as const)(
+    'rejects non-canonical IPv4 in %s input on both surfaces without invoking DNS',
+    async (_shape, input) => {
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      const result = await runToolContract(geolocateIpTool, input as never);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.InvalidParams,
+          data: { reason: 'invalid_arguments' },
+        },
+      });
+      const text = result.content
+        .filter((block) => block.type === 'text')
+        .map((block) => readCommonMark(block.text))
+        .join('\n');
+      expect(text).toContain('Invalid');
+      expect(lookupMock).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects a missing target field', () => {
     expect(geolocateIpTool.input.safeParse({}).success).toBe(false);

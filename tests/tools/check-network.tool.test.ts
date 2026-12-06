@@ -193,6 +193,23 @@ describe('toolkit_check_network — gate + validation', () => {
     );
   });
 
+  it.each([
+    '8.8.8',
+    '1.1',
+    '127.1',
+    '8.8.0x8',
+    '010.8.8.8',
+    '0x08.0x08.0x08.0x08',
+    '8.8.8.010',
+    '999.999.999.999',
+    'foo.123',
+  ])('rejects non-canonical target %j at the schema boundary', (target) => {
+    expect(
+      checkNetworkTool.input.safeParse({ mode: 'connectivity', target, port: 443 }).success,
+    ).toBe(false);
+    expect(checkNetworkTool.input.safeParse({ mode: 'ping', target }).success).toBe(false);
+  });
+
   it('accepts family 4 or 6 and nothing else', () => {
     const parse = (family: unknown) =>
       checkNetworkTool.input.safeParse({ mode: 'ping', target: 'example.com', family }).success;
@@ -569,6 +586,26 @@ describe('toolkit_check_network — both client surfaces', () => {
         },
       });
       expect(readCommonMark(contentText(result))).toBe(errorText(message, recovery, reason));
+    },
+  );
+
+  it.each([
+    ['connectivity', { mode: 'connectivity', target: '1.1', port: 443 }],
+    ['ping', { mode: 'ping', target: '8.8.8' }],
+  ] as const)(
+    'rejects non-canonical IPv4 in %s mode on both surfaces without invoking DNS or probing',
+    async (_mode, input) => {
+      const result = await runToolContract(checkNetworkTool, input);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.InvalidParams,
+          data: { reason: 'invalid_arguments' },
+        },
+      });
+      expect(readCommonMark(contentText(result))).toContain('Invalid');
+      expect(lookupMock).not.toHaveBeenCalled();
+      expect(execFileMock).not.toHaveBeenCalled();
     },
   );
 });

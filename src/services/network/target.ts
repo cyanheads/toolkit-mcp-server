@@ -11,8 +11,11 @@ import { z } from '@cyanheads/mcp-ts-core';
  * A network target: a raw IPv4/IPv6 address OR a multi-label hostname.
  * The hostname regex requires at least one dot, so bare single-label strings
  * (which could alias internal/metadata names like `metadata`) are rejected at
- * the schema boundary. Private-range filtering happens after DNS resolution,
- * not here — a hostname can resolve to a private IP that this regex can't see.
+ * the schema boundary, and requires the final label to start with an ASCII
+ * letter (`[a-zA-Z]`), so non-canonical IPv4 spellings (`8.8.8`, `1.1`,
+ * `8.8.0x8`, `010.8.8.8`) and digit-leading TLDs cannot bypass `z.ipv4()` into
+ * the OS resolver. Private-range filtering happens after DNS resolution, not
+ * here — a hostname can resolve to a private IP that this regex can't see.
  */
 export const NetworkTargetSchema = z
   .union([
@@ -21,7 +24,7 @@ export const NetworkTargetSchema = z
     z
       .string()
       .regex(
-        /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/,
+        /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/,
         'Must be a valid IPv4/IPv6 address or a dotted hostname (e.g. "example.com").',
       )
       .describe('A dotted hostname, e.g. "example.com".'),
