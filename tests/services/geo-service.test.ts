@@ -515,11 +515,12 @@ describe('GeoService', () => {
     expect(calledUrl).toContain('key=secret-key');
   });
 
-  it('rejects a hex-form IPv4-mapped private target locally, without contacting the provider', async () => {
-    // The dotted spelling (::ffff:127.0.0.1) has always been rejected here; the
-    // hex tail carries the same 32 bits and must not reach the provider either.
+  it('rejects dotted and hex IPv4-mapped private targets before a provider call', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
+    await expect(lookup('::ffff:10.0.0.1')).rejects.toMatchObject({
+      data: { reason: 'private_target' },
+    });
     await expect(lookup('::ffff:7f00:1')).rejects.toMatchObject({
       data: { reason: 'private_target' },
     });

@@ -26,7 +26,7 @@ it.each([
 ])('rejects invalid or ambiguous input before work: %j', async (input) => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
-  const result = await runToolContract(geolocateIpTool, input as never);
+  const result = await runToolContract(geolocateIpTool, input);
   expect(result.structuredContent).toMatchObject({ error: { code: -32602 } });
   expect(fetch).not.toHaveBeenCalled();
   expect(dns).not.toHaveBeenCalled();
@@ -221,6 +221,54 @@ it('returns isp, asHolder, and asName on batch rows, on both surfaces', async ()
   ]);
 });
 
+it.each(['::fffe:101:101', '::101:101', '::ffff:101:102', '::ffff:101:101%eth0', 'invalid'])(
+  'rejects a nonmatching or malformed provider echo %s for all misses',
+  async (query) => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json([
+        { status: 'success', query },
+        { status: 'success', query: '9.9.9.9' },
+      ]),
+    );
+    const result = await getGeoService().lookupBatch(['1.1.1.1', '9.9.9.9'], createMockContext());
+    expect(result.results).toMatchObject([
+      { error: { reason: 'provider_unavailable' } },
+      { error: { reason: 'provider_unavailable' } },
+    ]);
+  },
+);
+
+it.each([
+  [
+    ['::ffff:101:101', '1.0.0.1'],
+    ['1.1.1.1', '1.0.0.1'],
+  ],
+  [
+    ['9.9.9.9', '::ffff:1.1.1.1'],
+    ['9.9.9.9', '1.1.1.1'],
+  ],
+  [
+    ['0:0:0:0:0:FFFF:0808:0808', '8.8.8.8', '8.8.8.8'],
+    ['8.8.8.8', '::ffff:808:808', '8.8.8.8'],
+  ],
+])('matches mapped IPv4 echoes without rewriting %j', async (targets, echoes) => {
+  const fetch = vi.fn(async () =>
+    Response.json(echoes.map((query) => ({ status: 'success', query }))),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const result = await runToolContract(geolocateIpTool, { targets });
+  expect(fetch).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ body: JSON.stringify(targets.map((query) => ({ query }))) }),
+  );
+  expect(result.structuredContent).toMatchObject({
+    results: targets.map((target) => ({ target, resolvedIp: target })),
+    failedCount: 0,
+  });
+  const content = JSON.stringify(result.content);
+  for (const target of targets) expect(content).toContain(target);
+});
+
 it('refuses reordered provider queries rather than attaching another address metadata', async () => {
   vi.stubGlobal(
     'fetch',
@@ -284,7 +332,7 @@ it('retains duplicate input positions, local failures, and every remainder on bo
     '10.0.0.3',
     '10.0.0.4',
   ];
-  const result = await runToolContract(geolocateIpTool, { targets } as never);
+  const result = await runToolContract(geolocateIpTool, { targets });
   expect(result.isError).not.toBe(true);
   const parsed = geolocateIpTool.output.parse(result.structuredContent);
   expect(parsed.results).toHaveLength(100);

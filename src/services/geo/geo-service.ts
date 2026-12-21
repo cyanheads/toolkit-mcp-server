@@ -126,11 +126,11 @@ const privateTarget = (target: string) =>
     { reason: 'private_target' },
   );
 
-/** Compare equivalent IPv6 spellings as well as literal IPv4 provider queries. */
+/** Compare in IPv6 form because ip-api echoes mapped addresses as plain IPv4. */
 function sameIp(query: string, resolvedIp: string): boolean {
-  const family = isIP(query);
-  if (family === 0 || query.includes('%')) return false;
-  const canonical = (ip: string) => (isIP(ip) === 6 ? new URL(`http://[${ip}]/`).hostname : ip);
+  if (!isIP(query) || query.includes('%')) return false;
+  const canonical = (ip: string) =>
+    new URL(`http://[${ip.includes(':') ? ip : `::ffff:${ip}`}]/`).hostname;
   return canonical(query) === canonical(resolvedIp);
 }
 
