@@ -1,7 +1,7 @@
 {
   "name": "toolkit-mcp-server",
   "version": "2.4.2",
-  "description": "Generate random IDs, QR codes, and hashes, encode and decode values, and geolocate IPs, plus gated network and system diagnostics, via MCP. STDIO or Streamable HTTP.",
+  "description": "Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -18,8 +18,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "toolkit-mcp-server",
-    "shortDescription": "Generate random IDs, QR codes, and hashes, encode and decode values, and geolocate IPs, plus gated network and system diagnostics, via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "A grab-bag of fast developer utilities: cryptographically-random ID generation (UUIDv4/v7, ULID), QR code generation (SVG/PNG/terminal), IP geolocation, cryptographic hashing with constant-time compare, and base64/base64url/hex/URL/form encoding. Two host-probing tools (network diagnostics and system info) are gated off by default, fail-closed, so a hosted instance carries no SSRF or info-disclosure surface.",
+    "shortDescription": "Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
+    "longDescription": "Generate UUIDv4, UUIDv7 and ULID identifiers, inspect UUID metadata and read embedded UUIDv7 and ULID timestamps. Create QR codes (SVG, PNG or terminal), geolocate IPs, hash values, compare digests in constant time and convert between base64, base64url, hex, URL and form encodings. Network diagnostics and system information are off by default.",
     "developerName": "cyanheads",
     "category": "tools",
     "capabilities": [

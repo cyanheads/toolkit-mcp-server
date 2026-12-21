@@ -15,6 +15,7 @@ The heart of the rebuild — every legacy capability, classified by risk on a sh
 | Hash generate / constant-time compare | None (pure compute) | **Always on** |
 | Encoding / decoding (base64, hex, URL) | None (pure compute) | **Always on** |
 | ID generation (UUID/ULID) | None (uses CSPRNG — a feature) | **Always on** |
+| UUID and ULID inspection | None (local parsing) | **Always on** |
 | QR code generation | None (pure compute; artifact output) | **Always on** |
 | IP geolocation | Low (public data; server calls the geo API, not the target — no SSRF) | **Always on**, cached + rate-limited |
 | Public-IP detection | Low-med (leaks the host's egress IP) | **Gated** (folded into net-diag) |
@@ -36,6 +37,8 @@ toolkit_hash_value      — operation: 'generate' | 'compare'. algorithm: sha256
 toolkit_generate_id     — type: 'uuid_v4' (default) | 'uuid_v7' | 'ulid'. count for batch.
                           Platform CSPRNG — the real reason to call a tool instead of letting
                           the model invent "random" values. Always available.
+
+toolkit_inspect_id      — id or ids. Read UUID metadata and UUIDv7 or ULID timestamps.
 
 toolkit_generate_qr     — data + format: 'svg' (text) | 'png_base64' | 'terminal'.
                           errorCorrection, margin, scale. The artifact the model can't type.
@@ -61,7 +64,7 @@ toolkit_check_system    — GATED (TOOLKIT_ENABLE_SYSTEM_INFO). what: 'os' | 'cp
 
 ## Config (the security gates)
 
-Fail-closed: these are **enable** flags defaulting off, not disable flags defaulting on. The hosted profile sets none → only the five always-on tools register.
+Fail-closed: these are **enable** flags defaulting off, not disable flags defaulting on. The hosted profile sets none → only the six always-on tools register.
 
 | Env var | Default | Effect |
 |:--------|:--------|:-------|
@@ -74,7 +77,7 @@ Fail-closed: these are **enable** flags defaulting off, not disable flags defaul
 
 - **Fail-closed is the whole point of the rebuild.** Gated tools are *not registered* when their flag is off — they're invisible in `tools/list`, not present-but-erroring. An agent on the hosted deployment can't even see net-diag/system-info. This inverts the legacy server's everything-on default and is the direct answer to "disable env vars for the insecure ones."
 - **Two-tier network gate.** Enabling net-diag still blocks RFC-1918 / reserved / loopback / link-local destinations by default; reaching internal hosts needs the *second* `TOOLKIT_ALLOW_PRIVATE_NETWORK` gate. This kills the cloud-metadata-endpoint (`169.254.169.254`) and internal-recon SSRF vectors even when diagnostics are intentionally on.
-- **Runtime split (mirror whois).** `toolkit_check_network` (raw sockets) and `toolkit_check_system` (`os`/`process`) are Node-only, so a Cloudflare Workers build would carry only hash + id + encode + qr + geolocate (all HTTPS/pure-compute). Document it so the hosted-on-Workers path isn't expected to diagnose networks.
+- **Runtime split (mirror whois).** `toolkit_check_network` (raw sockets) and `toolkit_check_system` (`os`/`process`) are Node-only, so a Cloudflare Workers build would carry only hash + ID generation and inspection + encode + qr + geolocate (all HTTPS/pure-compute). Document it so the hosted-on-Workers path isn't expected to diagnose networks.
 - **MD5/SHA-1 stay, flagged.** Not a host-security risk (they're checksums here, not password/signature crypto), and dropping them breaks legit file-integrity checks against vendor-published MD5s. Keep them, default to sha256, and say "checksum/compat only — not for security" in the description.
 - **ID gen and QR are the criterion-clearing tools** — entropy the model shouldn't fake, and bytes it can't emit. Lead the README and tool descriptions with those, not with hashing.
 - **Geolocation is the lone external dep**, so it's the only tool with a resilience layer (retry/backoff/cache); the rest are local and synchronous. Pick a keyless-tier provider (ip-api class) to keep the hosted profile zero-config.

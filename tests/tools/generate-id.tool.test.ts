@@ -55,8 +55,9 @@ describe('toolkit_generate_id', () => {
   });
 
   it('UUIDv7 ids are time-ordered (sortable)', async () => {
+    using clock = vi.spyOn(Date, 'now').mockReturnValue(FIXED_MS);
     const a = (await run({ type: 'uuid_v7', count: 1 })).ids[0]!;
-    await new Promise((r) => setTimeout(r, 5));
+    clock.mockReturnValue(FIXED_MS + 1);
     const b = (await run({ type: 'uuid_v7', count: 1 })).ids[0]!;
     expect(a < b).toBe(true);
   });
@@ -154,6 +155,12 @@ const suffixBytes = (bits: number, below: number): Buffer => {
 };
 
 describe('toolkit_generate_id same-millisecond batches', () => {
+  it('encodes all 48 timestamp bits and 80 suffix bits at the ULID maximum', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(281474976710655);
+    entropy.queue.push(Buffer.alloc(10, 0xff));
+    expect((await run({ type: 'ulid' })).ids).toEqual(['7ZZZZZZZZZZZZZZZZZZZZZZZZZ']);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     entropy.queue.length = 0;

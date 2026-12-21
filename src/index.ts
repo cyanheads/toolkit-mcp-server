@@ -2,7 +2,7 @@
 /**
  * @fileoverview toolkit-mcp-server MCP server entry point.
  *
- * Fail-closed assembly: the five always-on utility tools register on every
+ * Fail-closed assembly: the six always-on utility tools register on every
  * deployment with zero configuration; the two host-probing tools
  * (toolkit_check_network, toolkit_check_system) are pushed onto the catalog
  * ONLY when their enable-flag is set, so a hosted instance exposes no SSRF or
@@ -20,6 +20,7 @@ import { generateIdTool } from './mcp-server/tools/definitions/generate-id.tool.
 import { generateQrTool } from './mcp-server/tools/definitions/generate-qr.tool.js';
 import { geolocateIpTool } from './mcp-server/tools/definitions/geolocate-ip.tool.js';
 import { hashValueTool } from './mcp-server/tools/definitions/hash-value.tool.js';
+import { inspectIdTool } from './mcp-server/tools/definitions/inspect-id.tool.js';
 import { initGeoService } from './services/geo/geo-service.js';
 import { initNetDiagService } from './services/network/net-diag-service.js';
 
@@ -43,7 +44,7 @@ await createApp({
    * skill still needs; the gates and workflows live in the skill itself.
    */
   instructions:
-    "Five tools are always available: toolkit_hash_value (digests and HMACs, and constant-time comparison against a published checksum or signature), toolkit_encode_value (base64, base64url, hex, URL, and form encoding), toolkit_generate_id (UUIDs and ULIDs from the platform CSPRNG), toolkit_generate_qr (QR codes), and toolkit_geolocate_ip. Geolocation is the only one that calls an outside provider, and its per-minute request budgets belong to this server process and are shared by every caller: send several addresses as one batch and reuse results already returned. The tools work on the strings you pass; none reads a file path or fetches a URL, so a path sent as a value is processed as text. Two host diagnostics, toolkit_check_network and toolkit_check_system, register only when the operator starts the server with TOOLKIT_ENABLE_NET_DIAGNOSTICS=true or TOOLKIT_ENABLE_SYSTEM_INFO=true, and they report on the machine this server runs on, not the caller's. The toolkit-guide skill (skill://toolkit-guide/SKILL.md) carries the gates for reading a digest or signature mismatch, webhook and JWT signing inputs, moving digests between encodings, who runs a network, and host diagnostics.",
+    "Six tools are always available, including toolkit_hash_value (digests and HMACs, and constant-time comparison against a published checksum or signature), toolkit_encode_value (base64, base64url, hex, URL, and form encoding), toolkit_generate_id (UUIDs and ULIDs from the platform CSPRNG), toolkit_inspect_id (UUID metadata and embedded UUIDv7 or ULID timestamps), toolkit_generate_qr (QR codes), and toolkit_geolocate_ip. Geolocation is the only one that calls an outside provider, and its per-minute request budgets belong to this server process and are shared by every caller: send several addresses as one batch and reuse results already returned. The tools work on the strings you pass. None reads a file path or fetches a URL, so a path sent as a value is processed as text. Two host diagnostics, toolkit_check_network and toolkit_check_system, register only when the operator starts the server with TOOLKIT_ENABLE_NET_DIAGNOSTICS=true or TOOLKIT_ENABLE_SYSTEM_INFO=true, and they report on the machine this server runs on, not the caller's. The toolkit-guide skill (skill://toolkit-guide/SKILL.md) carries the gates for reading a digest or signature mismatch, webhook and JWT signing inputs, moving digests between encodings, who runs a network, and host diagnostics.",
   /** Root `skills/`, resolved against the package root and served as skill:// resources. */
   skills: 'skills',
   /** Opt-in daily usage summary; stays off unless the user sets MCP_USAGE_REPORTING=true. */
@@ -51,7 +52,14 @@ await createApp({
   tools,
   setup() {
     const serverConfig = getServerConfig();
-    tools.push(hashValueTool, generateIdTool, generateQrTool, encodeValueTool, geolocateIpTool);
+    tools.push(
+      hashValueTool,
+      generateIdTool,
+      inspectIdTool,
+      generateQrTool,
+      encodeValueTool,
+      geolocateIpTool,
+    );
     if (serverConfig.enableNetDiagnostics) tools.push(checkNetworkTool);
     if (serverConfig.enableSystemInfo) tools.push(checkSystemTool);
     initGeoService();

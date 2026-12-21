@@ -9,9 +9,7 @@
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { tool, z } from '@cyanheads/mcp-ts-core';
-
-/** Crockford base32 alphabet (excludes I, L, O, U) — the ULID encoding. */
-const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+import { CROCKFORD } from '../crockford.js';
 
 /** Draw `bits` of CSPRNG randomness as a BigInt. */
 function randomBigInt(bits: number): bigint {

@@ -2,9 +2,9 @@
 
 **Server:** toolkit-mcp-server
 **Version:** 2.4.2
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0 (via the framework — not a direct dependency)
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0 (via the framework — not a direct dependency)
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -98,7 +98,7 @@ export const encodeValueTool = tool('toolkit_encode_value', {
 });
 ```
 
-This server defines **no resources and no prompts** — seven tools, two services, and one published skill, which the framework lists in `resources/list` as `skill://toolkit-guide/SKILL.md`. When adding a resource or prompt later, read the `add-resource` / `add-prompt` skills for the builder shape.
+This server defines **no resources and no prompts** — eight tools, two services, and one published skill, which the framework lists in `resources/list` as `skill://toolkit-guide/SKILL.md`. When adding a resource or prompt later, read the `add-resource` / `add-prompt` skills for the builder shape.
 
 ### Service (init / accessor singleton)
 
@@ -279,7 +279,7 @@ src/
       target.ts                         # Shared target schema + private-range classifier
   mcp-server/
     tools/definitions/
-      *.tool.ts                         # Seven tool definitions — five always-on, two gated
+      *.tool.ts                         # Eight tool definitions — six always-on, two gated
   utils/
     strict-decode.ts                    # Strict hex / base64 / base64url decoder shared by hash_value and encode_value
 skills/

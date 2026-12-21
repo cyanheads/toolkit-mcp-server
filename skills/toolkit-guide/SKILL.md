@@ -1,10 +1,10 @@
 ---
 name: toolkit-guide
-description: Gates for the toolkit_* tools. Use when checking a download checksum, webhook HMAC, or HS256 JWT with toolkit_hash_value; moving digest bytes between hex, base64, and base64url; or reading who runs an IP's network from toolkit_geolocate_ip. Also covers the operator-gated toolkit_check_network and toolkit_check_system. Read before reporting a mismatch, a down host, or an IP's owner, or when a task needs a host diagnostic missing from the tool list.
+description: Use toolkit_* tools to interpret UUIDv7 and ULID timestamps, verify download checksums, webhook HMACs and HS256 JWTs, convert digest bytes between encodings, and identify an IP’s network operator. Read before reporting a signature mismatch, an event time, a down host or an IP’s owner, or when toolkit_check_network or toolkit_check_system is missing.
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -94,6 +94,8 @@ Cite the field that answers the question asked.
 ### IDs and QR codes
 
 **`uuid_v7` and `ulid` embed their creation time to the millisecond.** Use `uuid_v4` when an ID must not reveal when it was minted.
+
+**When dating a record, inspect its existing ID with `toolkit_inspect_id`.** Treat the decoded time as the timestamp encoded by the issuer. A client can choose that value or mint the ID before creating the record. Check an independent event log before attributing that time to an action. If the tool returns no timestamp, leave the time unknown.
 
 **To show a code in a chat, request `png_base64`.** It also arrives as an MCP image block. `svg` returns markup text.
 

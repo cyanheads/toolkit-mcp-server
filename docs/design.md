@@ -2,7 +2,7 @@
 
 A from-scratch rebuild of the legacy v1.0.1 `toolkit-mcp-server` on mcp-ts-core: a small grab-bag of system and developer utilities, redesigned **fail-closed**. The always-safe tools register everywhere; the two groups that are unsafe on a shared host (network diagnostics, system monitoring) are **off by default behind enable-gates**, so the hosted deployment exposes only what carries no SSRF or info-disclosure risk.
 
-This doc formalizes `docs/idea.md` into a buildable spec. The tool names are fixed — seven tools, five always-on and two gated.
+The server exposes eight tools. Six are always available and two require operator configuration.
 
 ---
 
@@ -14,6 +14,7 @@ This doc formalizes `docs/idea.md` into a buildable spec. The tool names are fix
 |---|---|---|---|---|---|
 | `toolkit_hash_value` | Generate a digest or HMAC, or constant-time-compare a value against an expected digest. | `true` | `false` | `operation` (`generate`\|`compare` — omitted resolves to `compare` when `expected` is sent, else `generate`), `value`, `algorithm` (`sha256`\|`sha384`\|`sha512`\|`sha1`\|`md5`), `digestEncoding` (`hex`\|`base64`\|`base64url`\|`sri` — default `hex`, generate only; `sri` not with `secret`), `expected` (hex, base64, or base64url, bare or `<algorithm>:`/`<algorithm>=`-prefixed including hyphenated `SHA-*`; one or more SRI entries; or one checksum-file line including `HMAC-`-tagged `openssl dgst -hmac` lines; compare only; plain tagged lines and SRI not with `secret`, `HMAC-` lines require `secret`), `inputEncoding` (`utf8`\|`hex`\|`base64` — default `utf8`), `secret` (HMAC key; empty counts as absent), `secretEncoding` (`utf8`\|`hex`\|`base64`\|`base64url` — default `utf8`) | `{ algorithm, operation, hmac?, digest?, matches?, lengthInBytes? }` |
 | `toolkit_generate_id` | Mint cryptographically-random identifiers (UUIDv4/UUIDv7/ULID), single or batch. | `true`¹ | `false` | `type` (`uuid_v4`\|`uuid_v7`\|`ulid`), `count` | `{ type, ids[], count }` |
+| `toolkit_inspect_id` | Inspect UUID metadata and extract UUIDv7 and ULID timestamps. | `true` | `false` | One `id` or a nonempty `ids` array | `{ results[], failedCount, unprocessedIds[] }` |
 | `toolkit_generate_qr` | Encode text/URL into a QR code as SVG markup, base64 PNG bytes, or a terminal-renderable string. | `true` | `false` | `data`, `format` (`svg`\|`png_base64`\|`terminal`), `errorCorrection`, `margin`, `scale` | `{ format, content, mimeType?, byteLength?, version }` |
 | `toolkit_encode_value` | Encode or decode a value across base64 / base64url / hex / URL / form. | `true` | `false` | `operation` (`encode`\|`decode`), `encoding`, `value`, `outputEncoding` (`utf8`\|`hex`\|`base64`\|`base64url` — decode only; omitted means `utf8`) | `{ encoding, operation, outputEncoding?, result }` |
 | `toolkit_geolocate_ip` | Resolve public IPs or hostnames to geographic and network metadata via an external geo API. | `true` | `true` | One `target` or ordered `targets` (maximum 1000) | Scalar `GeoResult` (see Data Model); batch `{ results, failedCount, unprocessedTargets }`, first 100 positions served |
@@ -34,13 +35,13 @@ None in v1. The tools are self-explanatory single actions with no recurring mult
 
 ### Skill
 
-`skills/toolkit-guide/SKILL.md`, served through the Skills extension (`createApp({ skills: 'skills' })`) as `skill://toolkit-guide/SKILL.md`, carries the gates the tool descriptions don't: reading a digest or signature mismatch, webhook and JWT signing inputs, moving digest bytes between encodings, who runs an IP's network, and host diagnostics. The server `instructions` name it and carry what a client that never loads it still needs.
+`skills/toolkit-guide/SKILL.md`, served through the Skills extension (`createApp({ skills: 'skills' })`) as `skill://toolkit-guide/SKILL.md`, carries the gates the tool descriptions don't: interpreting embedded ID timestamps, reading a digest or signature mismatch, webhook and JWT signing inputs, moving digest bytes between encodings, who runs an IP's network, and host diagnostics. The server `instructions` name it and carry what a client that never loads it still needs.
 
 ---
 
 ## Overview
 
-`toolkit-mcp-server` gives an agent (and its human) a handful of quick utilities without leaving the conversation: hash a value, mint IDs, make a QR code, locate an IP. It wraps no single product API — it is mostly an **internal-capability** server (Node crypto, `os`/`process`, pure string transforms) with **one external dependency among its always-on tools** (an IP-geolocation API); the gated `toolkit_check_network` also goes out, to the hosts it probes and to an egress-IP echo service.
+`toolkit-mcp-server` gives an agent (and its human) a handful of quick utilities without leaving the conversation: hash a value, mint or inspect IDs, make a QR code, locate an IP. It wraps no single product API — it is mostly an **internal-capability** server (Node crypto, `os`/`process`, pure string transforms) with **one external dependency among its always-on tools** (an IP-geolocation API); the gated `toolkit_check_network` also goes out, to the hosts it probes and to an egress-IP echo service.
 
 The honest framing carried from the design thread: a utility server fights an agent-self-serve headwind. A code-capable agent hashes a string or base64s a blob inline in its sandbox. The tools that *durably* earn a call are the ones the model **can't** self-serve:
 
@@ -60,19 +61,21 @@ Primary agent workflows: "give me 5 ULIDs for these records", "turn this URL int
 
 **Functional**
 
-- Five always-on tools register on every transport and every deployment with zero configuration: `toolkit_hash_value`, `toolkit_generate_id`, `toolkit_generate_qr`, `toolkit_encode_value`, `toolkit_geolocate_ip`.
+- Six always-on tools register on every transport and every deployment with zero configuration: `toolkit_hash_value`, `toolkit_generate_id`, `toolkit_inspect_id`, `toolkit_generate_qr`, `toolkit_encode_value`, `toolkit_geolocate_ip`.
 - Two gated tools register only when their enable-flag is set: `toolkit_check_network`, `toolkit_check_system`.
 - Hashing supports sha256 (default), sha384, sha512, sha1, md5. `compare` is **constant-time** (`crypto.timingSafeEqual`). md5/sha1 are exposed for checksum compatibility and for verifying existing HMAC-SHA1 signatures only, and the description must say so. A non-empty `secret` makes the digest `HMAC(algorithm, secret, value)` for generate and compare alike, read per `secretEncoding` (`utf8` default | `hex` | `base64` | `base64url`, the last for a JWK `k`); the output then carries `hmac: true`, and the secret never appears in output, error messages, or `ctx.log`. That covers webhook signatures (GitHub `X-Hub-Signature-256` pastes as `expected` as-is) and HS256 JWT signatures; JWT parsing and asymmetric signatures stay out of scope. `inputEncoding` (`utf8` default | `hex` | `base64`) controls how `value` is interpreted before hashing — necessary so the agent can hash raw binary data supplied as hex or base64 without round-tripping through a decode step. UTF-8 `value` and `secret` inputs are verified with `String.prototype.isWellFormed()` so unpaired UTF-16 surrogates fail `invalid_input_encoding` / `invalid_secret_encoding` rather than hashing U+FFFD. `digestEncoding` (`hex` default | `base64` | `base64url` | `sri`) sets the generated digest's form, `base64url` being unpadded (RFC 4648 §5, the JWS signature encoding) and `sri` refused with a secret, since SRI carries plain digests, as an SRI or plain tagged-line `expected` is on a compare with a secret; `expected` is recognized by shape at the algorithm's digest length — hex, base64, or base64url, bare or `<algorithm>:`/`<algorithm>=`-prefixed (including hyphenated `SHA-1`/`SHA-256`/`SHA-384`/`SHA-512`); SRI; or one checksum-file line as `sha256sum`, `shasum`, `md5`, or `openssl dgst` prints it (including `HMAC-`-tagged `openssl dgst -hmac` lines when `secret` is set, and failing `expected_hmac_without_secret` without one) — since published digests arrive in every one of those forms (npm lockfile `integrity`, Subresource Integrity, `Content-MD5`, `x-amz-checksum-sha256`, `SHA256SUMS` lines, OCI and GitHub release-asset `sha256:` digests).
 - ID generation uses the platform CSPRNG for all three types and supports batch via `count` (Zod `.max(1000)` — large enough for any realistic batch, small enough to keep the response inline without truncation).
+- ID inspection preserves the original strings and order. It reports the version nibble and variant of any UUID. Only RFC-variant UUIDv7 and ULID layouts establish a Unix millisecond timestamp.
 - QR generation emits SVG (text, sized `(modules + 2 × margin) × scale` px), base64-encoded PNG, or a terminal string of plain Unicode half-blocks, with configurable error-correction level, quiet-zone margin, and module scale.
 - Encoding covers base64, base64url, hex, URL, and form (`application/x-www-form-urlencoded`) — both directions. `url` uses pure percent-encoding (`+` stays literal); `form` implements the WHATWG `application/x-www-form-urlencoded` serializer (space ↔ `+`, `*-._` and ASCII alphanumerics unescaped, every other UTF-8 byte including `!'()~` percent-escaped; decode converts `+` to space before strict percent-decoding). Encode checks `isWellFormed()` so unpaired UTF-16 surrogates fail `invalid_text` instead of writing U+FFFD or throwing an undeclared `URIError`. Decode is byte-preserving: `outputEncoding` returns the recovered bytes as UTF-8 text (default, fatal on invalid UTF-8), hex, base64, or unpadded base64url (RFC 4648 §5, the form JWK members, JWS signatures, and PKCE `code_challenge` use), so binary payloads and digests transcode without loss. Whitespace in hex/base64/base64url input is ignored; whitespace in `url`/`form` stays literal.
+- Padding alone is invalid in both base64 alphabets, including for encoded hash inputs, HMAC secrets and expected digests. A genuinely empty input represents zero bytes.
 - Geolocation accepts an IP **or** a hostname, resolves to country/region/city, lat/lon, ASN, AS holder and name, org, ISP, timezone, and reports its `source` provider. It is cached and rate-limited.
 - `toolkit_check_network` supports `ping`, `traceroute`, `connectivity` (TCP reachability — host via `target`, port via separate `port` param, not inline `host:port` syntax), and `public_ip` (host IPv4 egress IP; the echo service has no IPv6 address, so it can't show whether IPv6 egress works — `target` is absent/ignored for this mode). A hostname resolves once with `lookup(target, { all: true })`; an IP literal skips resolution. An optional `family` (`4`|`6`) filters that set after resolution, never in the lookup (Node on macOS answers `{ family: 6 }` for an IPv4-only name with an IPv4-mapped `::ffff:` address), and an empty filtered set fails as `family_mismatch`. Private/reserved/loopback/link-local addresses are then dropped unless `TOOLKIT_ALLOW_PRIVATE_NETWORK=true`, and `private_target_blocked` fires only when none remain, so a hostname mixing public and private addresses is probed on its public ones and never contacts the rest. With that flag off, no error message names a private/reserved address the resolver returned: `family_mismatch` lists a hostname's public addresses and counts the others, and `private_target_blocked` only counts them, since the server's resolver can return private answers the caller cannot see. An IP literal is the caller's own input and is echoed. The remaining addresses are tried in turn, alternating families and leading with the family of the first (RFC 8305 §4); every attempt is handed an address, never the hostname, so nothing re-resolves past the guard (no `autoSelectFamily`). `connectivity` moves on after `refused` or `unreachable` and spends `timeoutMs` once across all attempts, so an attempt that times out is the last; `ping` and `traceroute` move on only when the binary produced no result for an address, and share one spawn deadline, the longest a single address would get. `resolvedIp` names the address whose result is reported. `ping` derives packet counts from Unix summaries; on Windows it takes sent count from the summary and counts timed echo replies, including IPv6 replies without TTL, because the summary also counts ICMP failure replies. `connectivity` reports an `outcome` (`open` | `refused` | `timeout` | `unreachable`) and, when open, the connect time as `rttMs`. On macOS/BSD an IPv6 address runs `ping6`/`traceroute6`, since their `ping`/`traceroute` reject IPv6; Linux and Windows use one binary for both families.
 - `toolkit_check_system` reports host OS, CPU, memory, load, or interfaces. OS names the runtime (`runtime`: `bun` | `node`, `runtimeVersion`) beside `nodeVersion`, which under Bun is the Node.js API level Bun implements. Memory carries `availableBytes` (headroom for new allocations, the same figure under Bun and Node) and, inside a container, `limitBytes`, alongside the raw OS `totalBytes`/`freeBytes`/`usedBytes`.
 
 **Non-functional**
 
-- **Fail-closed.** Enable-flags default `false`. The hosted profile sets none → only the five always-on tools exist.
+- **Fail-closed.** Enable-flags default `false`. The hosted profile sets none → only the six always-on tools exist.
 - **Two-tier network gate.** Even with net-diag enabled, private/reserved destinations need the second explicit `TOOLKIT_ALLOW_PRIVATE_NETWORK` gate. This blocks the cloud-metadata endpoint (`169.254.169.254`) and internal-`10.x`/`172.16/12`/`192.168` recon vectors.
 - **Range coverage is a denylist for IPv4 and an allowlist for IPv6.** IPv4 enumerates the IANA special-use blocks; IPv6 admits only `2000::/3` minus the special-use blocks carved out of it (6to4, Teredo, ORCHID/ORCHIDv2, documentation, benchmarking), so unallocated and future-assigned space classifies as reserved instead of slipping through a forgotten denylist entry. IPv4-mapped addresses are classified by their embedded IPv4 in either the dotted (`::ffff:127.0.0.1`) or hex (`::ffff:7f00:1`) spelling.
 - **Bun and Node, no Workers build.** One entry point, `src/index.ts`, serves both runtimes. `toolkit_check_network` (raw sockets, the ping/traceroute binaries) and `toolkit_check_system` (`os`/`process`) are **Node-only**: they need `node:` built-ins, which Bun implements and a Workers isolate lacks.
@@ -108,6 +111,12 @@ type IdResult = {
   ids: string[];            // length === count
   count: number;
 };
+
+/** Each input retains its position, including duplicates and malformed strings. */
+type InspectedId =
+  | { id: string; reason: 'invalid_id' }
+  | { id: string; format: 'ulid'; timestampMs: number; timestampIso: string }
+  | { id: string; format: 'uuid'; version: number; variant: 'ncs' | 'rfc9562' | 'microsoft' | 'future'; timestampMs?: number; timestampIso?: string };
 
 /** QR artifact. `content` is the SVG/terminal string, or base64 for png_base64. */
 type QrResult = {
@@ -191,6 +200,7 @@ Everything else needs **no service** — pure functions over Node builtins, invo
 
 - **Hashing / compare** → `node:crypto` (`createHash`, `timingSafeEqual`). No shared state.
 - **ID generation** → `node:crypto.randomUUID()` (v4), a UUIDv7 generator, and a ULID generator (both small, deterministic given the CSPRNG seed). One tiny dependency or inline implementation; no service.
+- **ID inspection** reads the leading 48 bits from a UUIDv7 or the first ten Crockford digits of a ULID. The ULID leading digit must fit in three bits.
 - **QR generation** → a QR-encode library (e.g. `qrcode`) producing SVG string / PNG buffer; `terminal` rendered from the module matrix. Pure compute, no service.
 - **Encoding** → `Buffer` (base64/base64url/hex), `encodeURIComponent`/`decodeURIComponent` (URL), and WHATWG `application/x-www-form-urlencoded` (form). No service.
 - **Network diagnostics** → `node:net`/`node:dns` plus a ping/traceroute primitive. A thin `NetDiagService` is justified **only** to centralize the private-range guard (the two-tier gate must be enforced in one place, not duplicated per mode); it holds no resilience layer, and its one upstream is the egress-IP echo (`https://api.ipify.org`) that `public_ip` calls. Note: this is a **separate gate from the config-flag guard** — the config flag (`TOOLKIT_ENABLE_NET_DIAGNOSTICS`) controls *registration* at startup; the private-range guard fires at *request time* inside the registered handler. Do not conflate them.
@@ -206,7 +216,7 @@ Everything else needs **no service** — pure functions over Node builtins, invo
 | HTTP check | `fetchWithTimeout` captures `X-Ttl`/`X-Rl` error headers. Provider 429 and successful `X-Rl: 0` set endpoint-local cooldowns; reset falls back to 60 seconds and is capped at one hour. Other HTTP failures are sanitized as `ServiceUnavailable`. |
 | Parse classification | Detect provider error envelopes (`status: "fail"`) and throw the right code, not `SerializationError`. |
 | Cache | In-memory TTL (default ~1 h) keyed by resolved IP — geolocation is stable, this absorbs repeat lookups and protects the rate budget. |
-| Batch | Resolve targets sequentially and guard each IP, reuse cache, then POST eligible misses once to `/batch`. Preserve input positions including duplicates, expose errors and recovery per position, disclose every remainder past 100, reject more than 1000 before work. Malformed cardinality/status/query correlation never attaches another target's metadata. Caller cancellation rejects the call. |
+| Batch | Resolve targets sequentially and guard each IP, reuse cache, then POST eligible misses once to `/batch`. Preserve input positions including duplicates, expose errors and recovery per position, disclose every remainder past 100, reject more than 1000 before work. Compare IPv4-mapped IPv6 and its embedded IPv4 as equal only when matching response rows. Preserve the original resolved address in the request, cache key and result. Malformed cardinality/status/query correlation never attaches another target's metadata. Caller cancellation rejects the call. |
 | Provider failure prose | `status: "fail"` yields a server-authored `private_target` message, non-retryability, and recovery; the message names a hostname target, never the address it resolved to. Raw provider prose stays in process logging. Successful metadata retains its bounds. |
 
 No DataCanvas: nothing here returns an analytical row set an agent would run SQL over. The largest payload is a single PNG/SVG string, handled inline.
@@ -230,7 +240,7 @@ Server-specific env vars live in `src/config/server-config.ts` as a lazy-parsed 
 
 **One provider protocol.** There is no provider-selector variable: `GeoService` speaks ip-api and reports `source: "ip-api"` from a fixed literal, so provenance cannot be misstated by configuration. A second provider would arrive as an adapter layer with its own request/response mapping, and could reintroduce a constrained choice then.
 
-**Degraded behavior without keys:** the default (`ip-api`, no key) is fully functional at the free rate limit. A key only raises the ceiling. Nothing else in the server takes config — the four pure-compute tools are zero-config by construction.
+**Without keys**, geolocation uses the ip-api free tier. The five local utility tools need no configuration.
 
 Standard framework env vars (`MCP_TRANSPORT_TYPE`, `MCP_HTTP_*`, `MCP_AUTH_MODE`, `MCP_LOG_LEVEL`) are unchanged from the scaffold.
 
@@ -243,20 +253,20 @@ Standard framework env vars (`MCP_TRANSPORT_TYPE`, `MCP_HTTP_*`, `MCP_AUTH_MODE`
 Each step is independently buildable and testable.
 
 1. **Config** — `src/config/server-config.ts`: the gate flags + geo vars, lazy-parsed. Unit-test the parse and the `stringbool` off-path.
-2. **Pure-compute tools** (no deps on each other, no external I/O): `toolkit_hash_value`, `toolkit_encode_value`, `toolkit_generate_id`. Crypto + Buffer + CSPRNG. Tests assert digests against known vectors, constant-time compare, round-trip encode/decode, and ID format/count.
+2. **Pure-compute tools** (no deps on each other, no external I/O): `toolkit_hash_value`, `toolkit_encode_value`, `toolkit_generate_id`, `toolkit_inspect_id`. Crypto + Buffer + CSPRNG. Tests assert digests against known vectors, constant-time compare, round-trip encode/decode, ID format/count, and decoded timestamps.
 3. **`toolkit_generate_qr`** — add the QR library, implement the three formats, test SVG well-formedness, PNG base64 decodes to a valid header, terminal string non-empty. Verify `version` reflects data density.
 4. **`GeoService` + `toolkit_geolocate_ip`** — service with retry/backoff/cache, then the tool. Tests use a fake provider client; include a **sparse-payload case** (reserved IP, omitted ASN) asserting nullable fields stay null and `format()` doesn't fabricate.
 5. **Private-range guard + `NetDiagService`** — the two-tier gate logic, unit-tested against `169.254.169.254`, `10.x`, `127.0.0.1`, `::1`, link-local, and public targets, under both `ALLOW_PRIVATE_NETWORK` states.
 6. **`toolkit_check_network`** (Node-only) — the four modes over the guard. Field-test on the local box.
 7. **`toolkit_check_system`** (Node-only) — the five facets over `os`/`process`, plus `vm_stat` for the memory headroom under Bun on macOS.
-8. **Conditional registration in `index.ts`** — parse the full configuration and assemble the mutable `tools` array inside `setup()`, after framework `.env` loading and before registry construction: always-on five, then push the two gated tools per their flags. Configuration failures receive the startup banner. Test that flags-off yields five tools and flags-on yields seven, including `.env`-only Node startup.
+8. **Conditional registration in `index.ts`** — parse the full configuration and assemble the mutable `tools` array inside `setup()`, after framework `.env` loading and before registry construction. Configuration failures receive the startup banner. Test that six tools register by default and eight with both diagnostic flags enabled, including `.env`-only Node startup.
 9. **Polish** — README leading with ID-gen + QR, CHANGELOG, `server.json`/`manifest.json` env sync, `polish-docs-meta`, `security-pass`.
 
 ---
 
 ## Workflow Analysis
 
-Most tools are single-call and self-contained — no cross-tool ID handoff exists because the server mints no durable handles. The chains that do occur are short and worth making explicit so a weaker model gets them right.
+Most tools work in one call. To check the timestamps in a generated batch, pass the `ids` from `toolkit_generate_id` directly to `toolkit_inspect_id`. The inspector also accepts identifiers from other systems.
 
 **1. Verify a download against a vendor checksum** (no cross-tool dependency, but a two-arm single tool):
 
@@ -298,6 +308,7 @@ No `check_network` dependency — geolocation calls the provider, never the targ
 - **Public-IP detection folds into `check_network`** (`mode: 'public_ip'`), not its own tool — it leaks the host's egress IP, so it belongs behind the same net-diag gate rather than always-on.
 - **Mode-enum consolidation over tool sprawl.** Operations that share a noun collapse into one tool with a mode/operation/what/type enum: `hash_value` (generate/compare), `encode_value` (encode/decode × encoding), `generate_qr` (format), `check_network` (4 modes), `check_system` (5 facets). Tightens the catalog and keeps the verb+noun unambiguous. `generate_id` keeps `type` as the discriminator for the same reason.
 - **`generate_id` is `readOnlyHint: true` / `idempotentHint: false`.** The two hints answer different questions: read-only asks whether the tool modifies its environment (it does not — it draws entropy and returns it), idempotent asks whether repeat calls add no further effect (they do not repeat — fresh entropy is the feature). `idempotentHint: false` alone carries the don't-cache signal, so claiming a write to get it buckets a side-effect-free tool with genuinely mutating ones and degrades every caller's approval flow.
+- **Inspection is a separate, idempotent tool.** Repeating a lookup on the same ID yields the same answer. Combining it with generation would give both operations the generator’s caching behavior.
 - **md5/sha1 stay, flagged.** Not a host-security risk (checksums here, not password crypto); dropping them breaks legit file-integrity checks against vendor-published MD5s, and HMAC-SHA1 still signs legacy webhooks (GitHub's `X-Hub-Signature: sha1=…`) and is not broken by SHA-1 collisions. Default to sha256; the description says md5/sha1 are for checksums and verifying existing HMAC-SHA1 signatures only, never passwords or new signatures. Keeping them avoids forcing the agent to a sandbox for a routine vendor-checksum match.
 - **`compare` is constant-time.** `crypto.timingSafeEqual`, exposed as a first-class operation so the model never reaches for timing-unsafe string equality.
 - **HMAC rides `hash_value` as an optional `secret`, not a separate tool.** A second tool would duplicate the algorithm set, the digest encodings, and the `expected` grammar and compare contract, which already fit webhook and HS256 signatures. The input is named `secret` because the framework redacts argument values by field name (in the opt-in failure-payload log among others) and covers `secret` but not `key`; registering `key` as sensitive would also redact every field ending in `key`. There is no `key` alias either, since that record logs arguments as the caller sent them, before an alias is resolved. An empty `secret` counts as absent, as an empty `expected` does for form clients; any other secret is used exactly as written.
@@ -359,6 +370,7 @@ A host that is simply down is not an error: ping and connectivity report it as `
 
 - **`format()` content-complete on every tool.** Hash → the digest (or match verdict) in a code span; QR `terminal` → the renderable block inside a code fence (so a Markdown client keeps the spaces that are its dark modules), `svg` → the markup, `png_base64` → a note plus byte length (not the full blob inline for PNG); geo → a labeled summary (country, city, coords, ASN/org, ISP and AS holder/name). Every `output` field the model needs appears in the rendered text — `format-parity` enforces it.
 - **Batch ID disclosure.** `toolkit_generate_id` with a large `count` is bounded by `z.number().int().min(1).max(1000)` — not a silently truncated list. `count` is small enough that no truncation/`ctx.enrich.truncated` is needed; the array is always complete.
+- **Inspection preserves partial results.** The first 1,000 strings each produce an `InspectedId`. `failedCount` counts invalid rows in that prefix. Both surfaces list the rest in `unprocessedIds` for resubmission.
 - **Geolocation preserves uncertainty.** Absent upstream fields stay omitted in `structuredContent`; `format()` renders them as unknown. Tests include sparse payloads with omitted metadata.
 - **Provider strings render as literal text.** Location names, `asn`, `org`, `isp`, `asHolder`, and `asName` are third-party text, and the network names come from registry records the address holder controls, so `format()` passes each through `escapeMarkdownInline` (`@cyanheads/mcp-ts-core/utils`): every value reads back exactly as `structuredContent` carries it, never as a link, emphasis, or HTML. The authored labels and `_unknown_` stay live Markdown, and the 256-character field cap applies before `format()` runs.
 - **PNG bytes don't bloat context.** `png_base64` returns the base64 string in `content` (the artifact the model can't emit, so it must be returned) but `format()` summarizes ("QR code (format png_base64, version {version}, mimeType image/png, {byteLength} bytes). The PNG is attached as an image block.") rather than dumping the base64 into the markdown trailer twice.
@@ -381,7 +393,7 @@ A host that is simply down is not an error: ping and connectivity report it as `
 
 **v1 ships:**
 
-- All seven tools: five always-on (`toolkit_hash_value`, `toolkit_generate_id`, `toolkit_generate_qr`, `toolkit_encode_value`, `toolkit_geolocate_ip`) + two gated (`toolkit_check_network`, `toolkit_check_system`).
+- All eight tools: six always-on (`toolkit_hash_value`, `toolkit_generate_id`, `toolkit_inspect_id`, `toolkit_generate_qr`, `toolkit_encode_value`, `toolkit_geolocate_ip`) + two gated (`toolkit_check_network`, `toolkit_check_system`).
 - Fail-closed conditional registration + the two-tier network gate.
 - `GeoService` with retry/backoff/cache against a keyless default provider; provider/key overridable.
 - One entry point for Bun and Node, over stdio and Streamable HTTP.

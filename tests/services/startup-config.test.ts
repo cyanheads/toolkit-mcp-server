@@ -149,6 +149,7 @@ const ALWAYS_ON = [
   'toolkit_generate_qr',
   'toolkit_geolocate_ip',
   'toolkit_hash_value',
+  'toolkit_inspect_id',
 ];
 
 it.each([

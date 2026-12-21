@@ -23,14 +23,16 @@ import { generateIdTool } from '@/mcp-server/tools/definitions/generate-id.tool.
 import { generateQrTool } from '@/mcp-server/tools/definitions/generate-qr.tool.js';
 import { geolocateIpTool } from '@/mcp-server/tools/definitions/geolocate-ip.tool.js';
 import { hashValueTool } from '@/mcp-server/tools/definitions/hash-value.tool.js';
+import { inspectIdTool } from '@/mcp-server/tools/definitions/inspect-id.tool.js';
 import { initGeoService } from '@/services/geo/geo-service.js';
 import { initNetDiagService } from '@/services/network/net-diag-service.js';
 import { readCommonMark } from '../helpers/commonmark.js';
 
-/** Every tool this server can register — the five always-on plus the two gated. */
+/** Every tool this server can register, including both gated tools. */
 const ALL_TOOLS: AnyToolDefinition[] = [
   hashValueTool,
   generateIdTool,
+  inspectIdTool,
   generateQrTool,
   encodeValueTool,
   geolocateIpTool,
@@ -42,6 +44,7 @@ const ALL_TOOLS: AnyToolDefinition[] = [
 const VALID_INPUT: Record<string, Record<string, unknown>> = {
   toolkit_hash_value: { value: 'abc' },
   toolkit_generate_id: {},
+  toolkit_inspect_id: { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV' },
   toolkit_generate_qr: { data: 'https://example.com' },
   toolkit_encode_value: { operation: 'encode', encoding: 'base64', value: 'abc' },
   toolkit_geolocate_ip: { target: '8.8.8.8' },

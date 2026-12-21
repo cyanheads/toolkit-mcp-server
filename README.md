@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/toolkit-mcp-server</h1>
-  <p><b>Generate random IDs, QR codes, and hashes, encode and decode values, and geolocate IPs, plus gated network and system diagnostics, via MCP. STDIO or Streamable HTTP.</b>
-  <div>7 Tools • 1 Skill</div>
+  <p><b>Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.</b>
+  <div>8 Tools • 1 Skill</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-2.4.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/toolkit-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/toolkit-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/toolkit-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-2.4.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/toolkit-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/toolkit-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/toolkit-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,7 +29,7 @@
 
 ## Overview
 
-Everyday developer utilities: generate IDs, QR codes, and hashes, encode and decode values, and geolocate a public IP or hostname. Only the geolocation lookup and the gated network diagnostics (off by default) make network calls; everything else runs locally.
+Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate a public IP or hostname. Only geolocation and the optional network diagnostics make network calls.
 
 ### Tools
 
@@ -37,6 +37,7 @@ Everyday developer utilities: generate IDs, QR codes, and hashes, encode and dec
 |:---|:---|
 | `toolkit_hash_value` | Generate a digest or HMAC (sha256/sha384/sha512/sha1/md5) as hex, base64, base64url, or SRI, or constant-time-compare a value against an expected digest or signature |
 | `toolkit_generate_id` | Mint cryptographically random UUIDv4, UUIDv7, or ULID identifiers, up to 1000 per call |
+| `toolkit_inspect_id` | Read UUID versions and variants, and extract timestamps from UUIDv7 and ULID identifiers |
 | `toolkit_generate_qr` | Encode text or a URL as a QR code in SVG, base64 PNG, or terminal half-blocks |
 | `toolkit_encode_value` | Encode or decode base64, base64url, hex, URL percent-encoding, or form (`application/x-www-form-urlencoded`) |
 | `toolkit_geolocate_ip` | Resolve a public IP or hostname to country, city, coordinates, ASN, and timezone |
@@ -47,7 +48,7 @@ Everyday developer utilities: generate IDs, QR codes, and hashes, encode and dec
 
 | Skill | Description |
 |:---|:---|
-| [`toolkit-guide`](./skills/toolkit-guide/SKILL.md) | Gates the tool descriptions don't carry: reading a digest or signature mismatch, webhook and JWT signing inputs, moving digest bytes between hex, base64, and base64url, who runs an IP's network, and host diagnostics |
+| [`toolkit-guide`](./skills/toolkit-guide/SKILL.md) | Interpret ID timestamps, check digests and signatures, prepare webhook and JWT signing inputs, convert digest bytes, identify network operators and diagnose the server host |
 
 MCP clients that support the Skills extension read it as `skill://toolkit-guide/SKILL.md`. Plugin installs load it from `skills/`, which also ships in the npm package, the Docker image, and the `.mcpb` bundle.
 
@@ -58,6 +59,7 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 - `value` read per `inputEncoding` (`utf8` default, `hex`, `base64`); `algorithm` is `sha256` (default), `sha384`, or `sha512`, with `sha1` and `md5` for checksum compatibility and verifying existing HMAC-SHA1 signatures only; `operation` is `generate` or `compare`, and when omitted it compares if `expected` is sent
 - A non-empty `secret` makes the digest an HMAC keyed by it, for webhook signatures (GitHub's `X-Hub-Signature-256` pastes into `expected` as-is) and HS256 JWT signatures; `secretEncoding` is `utf8` (default), `hex`, `base64`, or `base64url` (a JWK `k`). The result then carries `hmac: true`, and the secret is never echoed in the result or an error; a secret invalid for its encoding fails as `invalid_secret_encoding`
 - `generate` returns `digest` in `digestEncoding` (`hex` default, `base64`, unpadded `base64url`, or `sri` for plain SHA-2 digests, where an HMAC fails as `sri_with_secret`) plus `lengthInBytes`; `compare` returns `matches` against `expected`, pasted as published: hex, base64, or base64url, bare or prefixed (`sha256:<digest>`, `sha256=<digest>`, or hyphenated `SHA-256: <digest>`); SRI, including a multi-entry npm `integrity` value; or one checksum-file line as `sha256sum`, `shasum`, `md5`, or `openssl dgst` prints it (including `HMAC-`-tagged `openssl dgst -hmac` lines when `secret` is supplied)
+- Padding alone (`=` or `==`) is invalid as a base64 or base64url value, secret, or expected digest. An empty `value` hashes zero bytes and an empty `secret` leaves the digest unkeyed
 - A bad `expected` fails as `expected_malformed` (including a whole multi-line checksum file, with a hint to pass the file's own line, hex split by whitespace, with a hint to join it or, for a line naming a file only in hex digits, to pass `<hex> *<file>`, and an unrecognized prefix such as `v0=` or `v1=` before an algorithm-sized digest, naming the prefix to strip), `expected_length_mismatch` (the hint names the algorithm that length fits), `expected_algorithm_mismatch` (a tag, prefix, or SRI entry naming another algorithm), `expected_plain_with_secret` (an SRI value or a plain tagged checksum line with `secret`, since both carry plain digests), or `expected_hmac_without_secret` (an `HMAC-`-tagged line without `secret`); unpaired UTF-16 surrogates in `utf8` `value` or `secret` fail as `invalid_input_encoding` / `invalid_secret_encoding`
 
 ---
@@ -66,6 +68,14 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 
 - `type` is `uuid_v4` (default), `uuid_v7`, or `ulid`; `count` is 1–1000 (default 1)
 - `ids` always holds exactly `count` values; `uuid_v7` and `ulid` batches are strictly increasing even within one millisecond, with random gaps so no id is derivable from another
+
+---
+
+### `toolkit_inspect_id` <sub>tool</sub>
+
+- Pass one `id` or a nonempty `ids` array. For example, `{"id":"017f22e2-79b0-7cc3-98c4-dc0c0c07398f"}` returns UUID version `7`, variant `rfc9562`, `timestampMs` `1645557742000` and `timestampIso` `2022-02-22T19:22:22.000Z` in `results[0]`
+- UUIDs accept mixed case, braces, `urn:uuid:` and compact 32-digit hex. Only RFC-variant UUIDv7 and ULIDs carry timestamps in the result
+- `results` preserves input order and duplicates. Invalid strings yield `reason: "invalid_id"` and count toward `failedCount`. For more than 1,000 IDs, pass the returned `unprocessedIds` as the next `ids` array
 
 ---
 
@@ -81,6 +91,7 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 
 - `operation` (`encode` or `decode`) and `encoding` (`base64`, `base64url`, `hex`, `url`, `form`) are required; whitespace in `hex`, `base64`, and `base64url` input is ignored, so wrapped MIME and PEM bodies decode as-is. `url` keeps `+` literal; `form` implements WHATWG `application/x-www-form-urlencoded` (space ↔ `+`, `!'()~` percent-escaped)
 - Encode rejects unpaired UTF-16 surrogates as `invalid_text`. Decode returns `result` as `utf8` text unless `outputEncoding` asks for `hex`, `base64`, or unpadded `base64url`, which returns the bytes losslessly and transcodes between encodings; malformed input fails as `decode_failed`, and binary bytes as `decode_not_utf8` rather than with replacement characters
+- Base64 and base64url accept optional padding on a payload. Padding alone fails as `decode_failed`
 
 ---
 
@@ -88,6 +99,7 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 
 - `target` is an IPv4/IPv6 address or a dotted hostname, DNS-resolved first; private or reserved addresses, and public-format ones the provider reports as unlocatable, fail as `private_target`, unresolvable hostnames as `unresolvable_host`
 - Or send `targets` (up to 1000) instead, never both: the first 100 return ordered `results` with per-target errors, `failedCount` counts failures, and `unprocessedTargets` lists the rest to resubmit
+- A mapped IPv6 address such as `::ffff:1.1.1.1` retains its spelling in `resolvedIp` even when the batch provider echoes `1.1.1.1`
 - Returns `country`, `countryCode`, `region`, `city`, `latitude`/`longitude`, `asn`, `asHolder`, `asName`, `org`, `isp`, and `timezone` with `resolvedIp` and `source`; a `true` in `proxy`, `hosting`, or `mobile` means the location describes infrastructure, not a person
 - `org` can name a customer or sub-allocation (`APNIC and Cloudflare DNS Resolver project` for `1.1.1.1`); `isp`, `asHolder`, and `asName` (`CLOUDFLARENET`) name the network operator. With no `org` from the provider, `org` carries `asHolder`, then `isp`
 - Uses the keyless ip-api free tier over plaintext HTTP by default (`TOOLKIT_GEO_BASE_URL`, `TOOLKIT_GEO_API_KEY`); results are cached per resolved IP
@@ -118,7 +130,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 Toolkit-specific:
 
-- Hashing, ID minting, QR encoding, and encode/decode run in-process on `node:crypto`, `Buffer`, and the `qrcode` library, with no upstream calls
+- Hashing, ID generation and inspection, QR encoding, and encode/decode run in-process on `node:crypto`, `Buffer`, and the `qrcode` library, with no upstream calls
 - Geolocation calls the provider, never the target, and checks the DNS-resolved IP against private ranges, so a hostname can't reach an internal address
 - Fail-closed gating: `toolkit_check_network` and `toolkit_check_system` are absent from `tools/list` unless enabled. Both report on the server's host, not the caller's, so they belong on local or self-hosted deployments
 - Two-tier network gate: with diagnostics on, private, loopback, link-local, and reserved targets (the cloud-metadata endpoint included) stay blocked until `TOOLKIT_ALLOW_PRIVATE_NETWORK=true`
@@ -308,9 +320,9 @@ The Dockerfile defaults to HTTP transport, stateless session mode, and logs to `
 
 | Directory | Purpose |
 |:---|:---|
-| `src/index.ts` | `createApp()` entry point — registers the five always-on tools, and the two gated tools only behind their flags. |
+| `src/index.ts` | `createApp()` entry point — registers the six always-on tools, and the two gated tools only behind their flags. |
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
-| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Seven tools, five always-on and two gated. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Eight tools, six always-on and two gated. |
 | `src/services/geo` | Geolocation service — DNS resolution, provider call with retry, normalization, in-memory cache. |
 | `src/services/network` | Network-diagnostic service plus the shared target schema and private-range classifier. |
 | `src/utils` | Strict hex / base64 / base64url decoder shared by `toolkit_hash_value` and `toolkit_encode_value`. |
