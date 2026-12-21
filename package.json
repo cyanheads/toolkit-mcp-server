@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/toolkit-mcp-server",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "mcpName": "io.github.cyanheads/toolkit-mcp-server",
   "description": "Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
   "type": "module",

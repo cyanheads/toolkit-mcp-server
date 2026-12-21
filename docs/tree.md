@@ -1,6 +1,6 @@
 # toolkit-mcp-server - Directory Structure
 
-Generated on: 2026-12-06 02:54:10
+Generated on: 2026-12-21 04:35:28
 
 ```text
 toolkit-mcp-server/
@@ -29,6 +29,7 @@ toolkit-mcp-server/
 │   ├── 2.2.x/
 │   ├── 2.3.x/
 │   ├── 2.4.x/
+│   ├── 2.5.x/
 │   └── template.md
 ├── docs/
 │   ├── design.md
@@ -152,14 +153,16 @@ toolkit-mcp-server/
 │   │   ├── resources/
 │   │   │   └── definitions/
 │   │   └── tools/
-│   │       └── definitions/
-│   │           ├── check-network.tool.ts
-│   │           ├── check-system.tool.ts
-│   │           ├── encode-value.tool.ts
-│   │           ├── generate-id.tool.ts
-│   │           ├── generate-qr.tool.ts
-│   │           ├── geolocate-ip.tool.ts
-│   │           └── hash-value.tool.ts
+│   │       ├── definitions/
+│   │       │   ├── check-network.tool.ts
+│   │       │   ├── check-system.tool.ts
+│   │       │   ├── encode-value.tool.ts
+│   │       │   ├── generate-id.tool.ts
+│   │       │   ├── generate-qr.tool.ts
+│   │       │   ├── geolocate-ip.tool.ts
+│   │       │   ├── hash-value.tool.ts
+│   │       │   └── inspect-id.tool.ts
+│   │       └── crockford.ts
 │   ├── services/
 │   │   ├── geo/
 │   │   │   ├── geo-service.ts
@@ -195,6 +198,7 @@ toolkit-mcp-server/
 │       ├── geo-batch.test.ts
 │       ├── geolocate-ip.tool.test.ts
 │       ├── hash-value.tool.test.ts
+│       ├── inspect-id.tool.test.ts
 │       └── wire-contract.test.ts
 ├── .dockerignore
 ├── .env.example
@@ -218,6 +222,7 @@ toolkit-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

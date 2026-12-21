@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "toolkit-mcp-server",
   "display_name": "toolkit-mcp-server",
-  "version": "2.4.2",
+  "version": "2.5.0",
   "description": "Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
   "author": {
     "name": "cyanheads",

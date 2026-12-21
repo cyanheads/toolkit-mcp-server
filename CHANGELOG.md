@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.5.0](changelog/2.5.x/2.5.0.md) — 2026-12-20
+
+Inspect existing UUIDs and ULIDs for metadata and embedded timestamps.
+
 ## [2.4.2](changelog/2.4.x/2.4.2.md) — 2026-12-05
 
 Add form encoding, HMAC-tagged lines, and opt-in usage reports; fix QR mode capacity caps, non-canonical IPv4 validation, and lone UTF-16 surrogate handling.
