@@ -499,11 +499,26 @@ const errorOf = (args: unknown) => {
 };
 
 describe('toolkit_hash_value expected parsing edge cases', () => {
-  it('hashes a padding-only base64 value as empty input', async () => {
+  it('compares SRI with an extra padding character', async () => {
+    const expected = `sha256-${digestOf('sha256', 'hello').toString('base64')}=`;
+    expect((await run({ value: 'hello', expected })).matches).toBe(true);
+  });
+
+  it('distinguishes empty input from padding-only base64', async () => {
+    const inputEncoding = 'base64';
     const empty = digestOf('sha256', '').toString('hex');
-    for (const value of ['', '=', '==']) {
-      expect((await run({ value, inputEncoding: 'base64' })).digest).toBe(empty);
+    expect((await run({ value: '', inputEncoding })).digest).toBe(empty);
+    for (const value of ['=', '==']) {
+      const { error, text } = await wireError({ value, inputEncoding });
+      expect(error.data.reason).toBe('invalid_input_encoding');
+      expect(text).toContain(error.data.recovery.hint);
     }
+  });
+
+  it.each(['=', '=='])('rejects padding-only expected %j as malformed', async (expected) => {
+    const { error, text } = await wireError({ value: 'hello', expected });
+    expect(error.data.reason).toBe('expected_malformed');
+    expect(text).toContain(error.data.recovery.hint);
   });
 
   it('reads a hex digest of another algorithm as hex even when its length is valid base64', () => {
@@ -913,6 +928,8 @@ describe('toolkit_hash_value checksum-line and prefixed expected', () => {
     ['an unsupported prefix before a wrong-length digest', 'sha3-256:deadbeef'],
     ['a full Stripe-Signature header', `t=1492774577,v1=${HELLO_SHA256_HEX}`],
     ['a prefix with no digest', 'sha256:'],
+    ['a prefix with only padding as its digest', 'sha1=='],
+    ['an SRI entry with only padding as its digest', 'sha256-=='],
     ['a tag with no digest', 'SHA256 (hello.txt) = '],
     ['a prefixed digest with trailing words', `sha256:${HELLO_SHA256_HEX} hello.txt`],
     ['a tagged line with an unreadable digest', 'SHA256 (hello.txt) = not-a-digest!'],
@@ -929,7 +946,7 @@ describe('toolkit_hash_value checksum-line and prefixed expected', () => {
     // A short hex digest then a name now reads as a checksum line of the wrong length.
     ['deadbeef file', 'expected_length_mismatch'],
     // The `sha1=` prefix names sha1, which outranks the body's length.
-    ['sha1==', 'expected_algorithm_mismatch'],
+    ['sha1=YQ==', 'expected_algorithm_mismatch'],
   ])('fails %j as %s', async (expected, reason) => {
     expect(await verdictOf('sha256', expected)).toBe(reason);
   });
@@ -1442,12 +1459,12 @@ describe('toolkit_hash_value HMAC via secret', () => {
     expect(padded.digest).not.toBe(GITHUB_SIGNATURE);
   });
 
-  it('keys an HMAC with zero bytes when the secret decodes to none', async () => {
-    const result = await run({ value: GITHUB_PAYLOAD, secret: '=', secretEncoding: 'base64' });
-    expect(result).toMatchObject({
-      hmac: true,
-      digest: createHmac('sha256', Buffer.alloc(0)).update(GITHUB_PAYLOAD).digest('hex'),
-    });
+  it.each(['base64', 'base64url'])('rejects padding-only %s secrets', async (secretEncoding) => {
+    for (const secret of ['=', '==']) {
+      const { error, text } = await wireError({ value: GITHUB_PAYLOAD, secret, secretEncoding });
+      expect(error.data.reason).toBe('invalid_secret_encoding');
+      expect(text).toContain(error.data.recovery.hint);
+    }
   });
 
   it('hashes binary input under an HMAC', async () => {

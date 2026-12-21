@@ -24,7 +24,7 @@ export function decodeStrict(value: string, encoding: BinaryEncoding): Buffer | 
       ? Buffer.from(value, 'hex')
       : undefined;
   }
-  if (!BASE64_ALPHABETS[encoding].test(value)) return;
+  if (value.startsWith('=') || !BASE64_ALPHABETS[encoding].test(value)) return;
   const buf = Buffer.from(value, encoding);
   return buf.toString(encoding).replace(/=+$/, '') === value.replace(/=+$/, '') ? buf : undefined;
 }

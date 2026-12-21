@@ -69,6 +69,24 @@ describe('toolkit_encode_value', () => {
     expect(reasonOf({ operation: 'decode', encoding, value })).toBe('decode_failed');
   });
 
+  it.each([
+    ['base64', 'YQ=', 'a'],
+    ['base64', 'AAAA==', '\0\0\0'],
+    ['base64', ' SGVsbG8=\n=', 'Hello'],
+    ['base64url', 'YWJj=', 'abc'],
+  ])('accepts extra or missing padding on nonempty %s %j', async (encoding, value, expected) => {
+    expect((await run({ operation: 'decode', encoding, value })).result).toBe(expected);
+  });
+
+  it.each(['base64', 'base64url'])('rejects padding-only %s', async (encoding) => {
+    for (const value of ['=', '==', ' =\n= ']) {
+      const input = { operation: 'decode', encoding, value };
+      const { error, text } = await runWireError(encodeValueTool, input);
+      expect(error.data.reason).toBe('decode_failed');
+      expect(text).toContain(error.data.recovery.hint);
+    }
+  });
+
   it('decodes a base64url value that standard base64 would reject', async () => {
     // Bytes 0xFB 0xFF → "-_8" in base64url. Decoding it back recovers the bytes.
     const enc = await run({ operation: 'encode', encoding: 'base64url', value: 'ûÿ' });
