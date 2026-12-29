@@ -945,6 +945,8 @@ describe('toolkit_hash_value checksum-line and prefixed expected', () => {
     ['a checksum line with no file name', `\\${HELLO_SHA256_HEX}`],
     ['an SRI value holding a non-entry token', `${sri('sha256', 'hello')} garbage`],
     ['hex groups after a non-hex first token', `x${HELLO_SHA256_HEX.slice(1, 32)} cafe`],
+    ['a fingerprint with a broken byte pair', 'sha256 Fingerprint=2c:f2:4'],
+    ['an HTTP digest field with a malformed member', `sha-256=:${HELLO_SHA256_BASE64URL}:`],
   ];
 
   it.each(MALFORMED_EXPECTED)('throws expected_malformed for %s', async (_label, expected) => {
@@ -962,7 +964,7 @@ describe('toolkit_hash_value checksum-line and prefixed expected', () => {
 
   /** The `expected_malformed` contract recovery, as a caller reads it on the wire. */
   const MALFORMED_RECOVERY =
-    'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, or a prefixed digest such as sha256:<hex>.';
+    'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, a prefixed digest such as sha256:<hex>, a colon-separated fingerprint, or an HTTP digest field such as sha-256=:<base64>:.';
   /** Hex in whitespace-separated groups: one digest split apart, or a line no length rule tells from one. */
   const SPLIT_HEX_ERROR = {
     code: JsonRpcErrorCode.ValidationError,
@@ -999,7 +1001,7 @@ describe('toolkit_hash_value checksum-line and prefixed expected', () => {
       expect(error).toEqual({
         code: JsonRpcErrorCode.ValidationError,
         message:
-          'expected is not a sha256 digest in any form this tool reads (hex, base64, base64url, SRI, a checksum line, or a prefixed digest).',
+          'expected is not a sha256 digest in any form this tool reads (hex, base64, base64url, SRI, a checksum line, a prefixed digest, a colon-separated fingerprint, or an HTTP digest field).',
         data: { reason: 'expected_malformed', recovery: { hint: MALFORMED_RECOVERY } },
       });
       expect(text).toBe(wireTextOf(error));
@@ -2286,7 +2288,7 @@ describe('toolkit_hash_value hyphenated prefixes and unknown-label hints', () =>
       const { error, text } = await wireError({ algorithm, value: 'hello', expected });
       expect(error.data.reason).toBe('expected_malformed');
       expect(error.data.recovery.hint).toBe(
-        'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, or a prefixed digest such as sha256:<hex>.',
+        'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, a prefixed digest such as sha256:<hex>, a colon-separated fingerprint, or an HTTP digest field such as sha-256=:<base64>:.',
       );
       expect(text).toBe(wireTextOf(error));
     },

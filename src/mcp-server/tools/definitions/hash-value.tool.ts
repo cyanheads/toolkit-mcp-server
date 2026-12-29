@@ -417,9 +417,9 @@ export const hashValueTool = tool('toolkit_hash_value', {
     {
       reason: 'expected_malformed',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'expected is not a digest in any form the tool reads, carries an unrecognized prefix label before a digest, spans several lines (a whole checksum file), or is an SRI value holding a token that is not an SRI entry.',
+      when: 'expected is not a digest in any form the tool reads, carries an unrecognized prefix label before a digest, spans several lines (a whole checksum file), or is an SRI value holding a token that is not an SRI entry, a colon-separated fingerprint with a broken byte pair, or an HTTP digest field with a malformed member.',
       recovery:
-        'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, or a prefixed digest such as sha256:<hex>.',
+        'Pass expected as one digest: hex, base64, or base64url, SRI entries such as sha512-<base64>, one line of a checksum file, a prefixed digest such as sha256:<hex>, a colon-separated fingerprint, or an HTTP digest field such as sha-256=:<base64>:.',
     },
     {
       reason: 'expected_length_mismatch',
@@ -572,7 +572,7 @@ export const hashValueTool = tool('toolkit_hash_value', {
       if (parsed.kind === 'malformed') {
         throw ctx.fail(
           'expected_malformed',
-          `expected is not a ${algorithm} digest in any form this tool reads (hex, base64, base64url, SRI, a checksum line, or a prefixed digest).`,
+          `expected is not a ${algorithm} digest in any form this tool reads (hex, base64, base64url, SRI, a checksum line, a prefixed digest, a colon-separated fingerprint, or an HTTP digest field).`,
         );
       }
       if (parsed.kind === 'multiline') {
