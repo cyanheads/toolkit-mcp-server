@@ -13,13 +13,14 @@ import { lookup } from 'node:dns/promises';
 import { connect, isIP } from 'node:net';
 import process from 'node:process';
 import { promisify } from 'node:util';
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout, logger } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { isPrivateOrReservedIp } from './target.js';
 
 const execFileAsync = promisify(execFile);
+const EchoResponse = z.object({ ip: z.ipv4() });
 
 /** A single traceroute hop. */
 export type Hop = { hop: number; address: string; rttMs?: number };
@@ -471,7 +472,7 @@ export class NetDiagService {
   /**
    * Raw TCP connect probe — the most portable reachability mode. Tries each
    * address in turn until one opens; any other outcome moves on, `refused`
-   * included, since Bun reports a connect with no route as ECONNREFUSED.
+   * included, since a refusal on one address says nothing about the others.
    * timeoutMs is one budget for the whole probe: each attempt runs on what
    * remains, so an attempt that times out spent it and is the last one tried.
    * When none opens, the last attempt's outcome and address are reported.
@@ -564,12 +565,12 @@ export class NetDiagService {
    * and status back on the wire the sanitizing re-throw exists to keep clean.
    */
   private async publicIp(ctx: Context): Promise<NetDiagResult> {
-    let body: { ip?: string };
+    let body: unknown;
     try {
       const response = await fetchWithTimeout('https://api.ipify.org?format=json', 8000, ctx, {
         signal: ctx.signal,
       });
-      body = (await response.json()) as { ip?: string };
+      body = await response.json();
     } catch (err) {
       // Caller cancellation isn't a provider failure — let it bubble unchanged.
       if (ctx.signal.aborted) throw err;
@@ -578,15 +579,24 @@ export class NetDiagService {
         err instanceof Error ? err : new Error(String(err)),
         ctx,
       );
-      throw serviceUnavailable('Egress-IP echo is unavailable. Try again shortly.', undefined, {
-        cause: err,
+      throw serviceUnavailable(
+        'Egress-IP echo is unavailable. Try again shortly.',
+        { reason: 'egress_echo_unavailable', retryable: true },
+        {
+          cause: err,
+        },
+      );
+    }
+    ctx.signal.throwIfAborted();
+    const reply = EchoResponse.safeParse(body);
+    if (!reply.success) {
+      throw serviceUnavailable('Egress-IP echo returned no address in IPv4 format.', {
+        reason: 'egress_echo_unavailable',
+        retryable: true,
       });
     }
-    if (!body.ip) {
-      throw serviceUnavailable('Egress-IP echo returned no address.');
-    }
-    ctx.log.info('Public IP', { publicIp: body.ip });
-    return { mode: 'public_ip', publicIp: body.ip };
+    ctx.log.info('Public IP', { publicIp: reply.data.ip });
+    return { mode: 'public_ip', publicIp: reply.data.ip };
   }
 }
 

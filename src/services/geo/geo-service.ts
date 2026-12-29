@@ -9,7 +9,7 @@
 
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import {
   McpError,
@@ -26,32 +26,50 @@ import {
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
-import { isPrivateOrReservedIp } from '@/services/network/target.js';
-import type { GeoBatchFailure, GeoBatchResult, GeoResult } from './types.js';
+import { isPrivateOrReservedIp, NetworkTargetSchema } from '@/services/network/target.js';
+import {
+  type GeoBatchFailure,
+  type GeoBatchResult,
+  GeoFailureReason,
+  type GeoResult,
+} from './types.js';
 
-/** Raw ip-api response — every geo field is optional; only status/query are reliable. */
-type IpApiResponse = {
-  status: 'success' | 'fail';
-  message?: string;
-  country?: string;
-  countryCode?: string;
-  regionName?: string;
-  city?: string;
-  lat?: number;
-  lon?: number;
-  timezone?: string;
-  org?: string;
-  isp?: string;
-  as?: string;
-  asname?: string;
-  proxy?: boolean;
-  hosting?: boolean;
-  mobile?: boolean;
-  query?: string;
-};
+/** Sparse ip-api replies may omit location metadata or report unknown fields as null. */
+const IpApiResponse = z.object({
+  status: z.enum(['success', 'fail']),
+  message: z.string().nullish(),
+  country: z.string().nullish(),
+  countryCode: z.string().nullish(),
+  regionName: z.string().nullish(),
+  city: z.string().nullish(),
+  lat: z.number().nullish(),
+  lon: z.number().nullish(),
+  timezone: z.string().nullish(),
+  isp: z.string().nullish(),
+  org: z.string().nullish(),
+  as: z.string().nullish(),
+  asname: z.string().nullish(),
+  proxy: z.boolean().nullish(),
+  hosting: z.boolean().nullish(),
+  mobile: z.boolean().nullish(),
+  query: z.string().optional(),
+});
+type IpApiResponse = z.infer<typeof IpApiResponse>;
+const Recovery = z.object({ hint: z.string() });
 
-const IP_API_FIELDS =
-  'status,message,country,countryCode,regionName,city,lat,lon,timezone,isp,org,as,asname,proxy,hosting,mobile,query';
+const IP_API_FIELDS = Object.keys(IpApiResponse.shape).join(',');
+
+function providerUrl(route: string): URL {
+  const { geoBaseUrl, geoApiKey } = getServerConfig();
+  const url = new URL(geoBaseUrl);
+  if (!url.pathname.endsWith('/')) url.pathname += '/';
+  url.pathname += route;
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('fields', IP_API_FIELDS);
+  if (geoApiKey) url.searchParams.set('key', geoApiKey);
+  return url;
+}
 
 /**
  * The only implemented provider protocol. Reported as `source` and named in the
@@ -103,7 +121,7 @@ const RATE_LIMIT_KEY = 'geo-lookup';
  * Returns `undefined` for an empty result, preserving the no-fabrication rule
  * for absent upstream fields.
  */
-function boundedField(value: string | undefined): string | undefined {
+function boundedField(value: string | undefined | null): string | undefined {
   if (typeof value !== 'string') return undefined;
   const cleaned = value
     .replace(BIDI_CONTROLS, '')
@@ -132,6 +150,24 @@ function sameIp(query: string, resolvedIp: string): boolean {
   const canonical = (ip: string) =>
     new URL(`http://[${ip.includes(':') ? ip : `::ffff:${ip}`}]/`).hostname;
   return canonical(query) === canonical(resolvedIp);
+}
+
+/** Shared recovery text for declared scalar errors and individual batch failures. */
+export const GEO_RECOVERY = {
+  provider_access_denied:
+    'Ask the server operator to check TOOLKIT_GEO_BASE_URL and TOOLKIT_GEO_API_KEY.',
+  provider_unavailable: 'Try the geolocation lookup again shortly.',
+};
+
+function parseReply(raw: unknown, resolvedIp: string): IpApiResponse {
+  const row = IpApiResponse.safeParse(raw);
+  if (!row.success || (row.data.query !== undefined && !sameIp(row.data.query, resolvedIp))) {
+    throw serviceUnavailable(
+      'Geolocation provider returned an invalid response. Try again shortly.',
+      { reason: 'provider_unavailable', retryable: true },
+    );
+  }
+  return row.data;
 }
 
 export class GeoService {
@@ -200,12 +236,12 @@ export class GeoService {
     return error instanceof McpError && error.data?.status === 429;
   }
 
-  private async request<T>(
+  private async request(
     endpoint: 'single' | 'batch',
     url: URL,
     ctx: Context,
     body?: string,
-  ): Promise<T> {
+  ): Promise<unknown> {
     ctx.signal.throwIfAborted();
     this.checkQuota(endpoint);
     try {
@@ -221,7 +257,7 @@ export class GeoService {
           });
           if (response.headers?.get('X-Rl') === '0')
             this.setCooldown(endpoint, response.headers.get('X-Ttl'));
-          return (await response.json()) as T;
+          return response.json();
         },
         {
           operation: endpoint === 'single' ? 'GeoService.lookup' : 'GeoService.lookupBatch',
@@ -246,9 +282,17 @@ export class GeoService {
         err instanceof Error ? err : new Error(String(err)),
         withExtra(ctx, { endpoint }),
       );
+      const status = err instanceof McpError ? err.data?.status : undefined;
+      if (status === 401 || status === 403) {
+        throw serviceUnavailable(
+          'The geolocation provider denied access.',
+          { reason: 'provider_access_denied', retryable: false },
+          { cause: err },
+        );
+      }
       throw serviceUnavailable(
         `Geolocation provider "${GEO_PROVIDER}" is unavailable. Try again shortly.`,
-        undefined,
+        { reason: 'provider_unavailable', retryable: true },
         { cause: err },
       );
     }
@@ -283,7 +327,6 @@ export class GeoService {
    * server-side but never surfaced to the client.
    */
   async lookup(target: string, ctx: Context): Promise<GeoResult> {
-    const cfg = getServerConfig();
     const resolvedIp = await this.resolveTarget(target, ctx);
     ctx.signal.throwIfAborted();
 
@@ -295,12 +338,10 @@ export class GeoService {
       return { ...cached.result, target };
     }
 
-    const url = new URL(`/json/${encodeURIComponent(resolvedIp)}`, cfg.geoBaseUrl);
-    url.searchParams.set('fields', IP_API_FIELDS);
-    if (cfg.geoApiKey) url.searchParams.set('key', cfg.geoApiKey);
-
-    const raw = await this.request<IpApiResponse>('single', url, ctx);
-    return this.accept(raw, target, resolvedIp, ctx);
+    const url = providerUrl(`json/${encodeURIComponent(resolvedIp)}`);
+    const raw = await this.request('single', url, ctx);
+    ctx.signal.throwIfAborted();
+    return this.accept(parseReply(raw, resolvedIp), target, resolvedIp, ctx);
   }
 
   private accept(raw: IpApiResponse, target: string, resolvedIp: string, ctx: Context): GeoResult {
@@ -316,9 +357,9 @@ export class GeoService {
       // failed to pass a public IP (it reads oddly for e.g. TEST-NET ranges).
       // As in privateTarget, a hostname's resolved address is not named.
       throw validationError(
-        isIP(target) !== 0
-          ? `Geolocation provider could not locate ${target}.`
-          : `${target} resolves to an address the geolocation provider could not locate.`,
+        isIP(target.trim()) !== 0
+          ? `Geolocation provider could not locate ${target.trim()}.`
+          : `${target.trim()} resolves to an address the geolocation provider could not locate.`,
         {
           reason: 'private_target',
           retryable: false,
@@ -343,13 +384,18 @@ export class GeoService {
     if (targets.length > 1000)
       throw validationError('At most 1000 geolocation targets may be supplied.');
     const results: (GeoResult | GeoBatchFailure)[] = [];
-    const misses: { index: number; target: string; resolvedIp: string }[] = [];
+    const pending: { index: number; target: string; resolvedIp: string }[] = [];
     const failure = (target: string, error: unknown): GeoBatchFailure => {
       if (ctx.signal.aborted) throw error;
       if (!(error instanceof McpError)) throw error;
-      const reason = (error.data?.reason ??
-        'provider_unavailable') as GeoBatchFailure['error']['reason'];
-      const recovery = error.data?.recovery as { hint: string } | undefined;
+      const reason = GeoFailureReason.parse(error.data?.reason);
+      const recovery = error.data?.recovery;
+      const hint =
+        reason === 'provider_access_denied' || reason === 'provider_unavailable'
+          ? GEO_RECOVERY[reason]
+          : reason === 'unresolvable_host'
+            ? 'Verify the hostname, or pass an IP address directly.'
+            : 'Use a routable public IP with public geolocation.';
       return {
         target,
         error: {
@@ -358,71 +404,70 @@ export class GeoService {
           ...(typeof error.data?.waitTimeSeconds === 'number'
             ? { waitTimeSeconds: error.data.waitTimeSeconds }
             : {}),
-          recovery: recovery ?? {
-            hint:
-              reason === 'unresolvable_host'
-                ? 'Verify the hostname, or pass an IP address directly.'
-                : reason === 'private_target'
-                  ? 'Use a routable public IP with public geolocation.'
-                  : 'Try the geolocation lookup again shortly.',
-          },
+          ...(typeof error.data?.retryable === 'boolean'
+            ? { retryable: error.data.retryable }
+            : {}),
+          recovery: recovery ? Recovery.parse(recovery) : { hint },
         },
       };
     };
-    for (const target of targets.slice(0, 100)) {
-      ctx.signal.throwIfAborted();
-      const index = results.length;
-      try {
-        const resolvedIp = await this.resolveTarget(target, ctx);
+    // Claim positions from one iterator. DNS completion order never determines POST order.
+    const processed = targets.slice(0, 100);
+    const positions = processed.entries();
+    const resolveNext = async () => {
+      for (const [index, target] of positions) {
         ctx.signal.throwIfAborted();
-        if (isPrivateOrReservedIp(resolvedIp)) throw privateTarget(target);
-        const cached = this.cache.get(resolvedIp);
-        if (cached && cached.expiresAt > Date.now()) results.push({ ...cached.result, target });
-        else {
-          // Placeholder is replaced after the request; positions include duplicates.
-          results.push({ target, resolvedIp, source: GEO_PROVIDER });
-          misses.push({ index, target, resolvedIp });
+        const parsed = NetworkTargetSchema.safeParse(target.trim());
+        if (!parsed.success) {
+          results[index] = {
+            target,
+            error: {
+              reason: 'invalid_target',
+              message: 'Invalid geolocation target.',
+              recovery: {
+                hint: 'Pass an IPv4 or IPv6 address or a dotted hostname without a port.',
+              },
+            },
+          };
+          continue;
         }
-      } catch (error) {
-        results.push(failure(target, error));
+        try {
+          const resolvedIp = await this.resolveTarget(parsed.data, ctx);
+          ctx.signal.throwIfAborted();
+          if (isPrivateOrReservedIp(resolvedIp)) throw privateTarget(parsed.data);
+          const cached = this.cache.get(resolvedIp);
+          if (cached && cached.expiresAt > Date.now())
+            results[index] = { ...cached.result, target };
+          else pending[index] = { index, target, resolvedIp };
+        } catch (error) {
+          results[index] = failure(target, error);
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(processed.length, 8) }, resolveNext));
+    const misses = pending.filter(Boolean);
     if (misses.length) {
-      const url = new URL('/batch', getServerConfig().geoBaseUrl);
-      url.searchParams.set('fields', IP_API_FIELDS);
-      const key = getServerConfig().geoApiKey;
-      if (key) url.searchParams.set('key', key);
       try {
-        const raw = await this.request<IpApiResponse[]>(
+        const raw = await this.request(
           'batch',
-          url,
+          providerUrl('batch'),
           ctx,
           JSON.stringify(misses.map(({ resolvedIp }) => ({ query: resolvedIp }))),
         );
-        if (
-          !Array.isArray(raw) ||
-          raw.length !== misses.length ||
-          raw.some(
-            (row, index) =>
-              !row ||
-              !['success', 'fail'].includes(row.status) ||
-              (row.query !== undefined &&
-                (typeof row.query !== 'string' ||
-                  !sameIp(row.query, (misses[index] as { resolvedIp: string }).resolvedIp))),
-          )
-        )
+        if (!Array.isArray(raw) || raw.length !== misses.length)
           throw serviceUnavailable(
             'Geolocation provider returned an invalid batch response. Try again shortly.',
+            { reason: 'provider_unavailable', retryable: true },
           );
-        for (const [position, entry] of misses.entries()) {
+        // Validate correlation across the whole batch before accepting any cache entry.
+        const replies = misses.map((entry, i) => ({
+          entry,
+          row: parseReply(raw[i], entry.resolvedIp),
+        }));
+        for (const { entry, row } of replies) {
           ctx.signal.throwIfAborted();
           try {
-            results[entry.index] = this.accept(
-              raw[position] as IpApiResponse,
-              entry.target,
-              entry.resolvedIp,
-              ctx,
-            );
+            results[entry.index] = this.accept(row, entry.target, entry.resolvedIp, ctx);
           } catch (error) {
             results[entry.index] = failure(entry.target, error);
           }

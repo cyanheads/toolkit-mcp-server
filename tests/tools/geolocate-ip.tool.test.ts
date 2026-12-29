@@ -102,14 +102,23 @@ describe('toolkit_geolocate_ip', () => {
     '8.8.8.010',
     '999.999.999.999',
     'foo.123',
-  ])('rejects invalid target %j at the schema boundary (scalar and batch)', (target) => {
+  ])('rejects invalid target %j at the scalar boundary and locally in batches', async (target) => {
     expect(geolocateIpTool.input.safeParse({ target }).success).toBe(false);
-    expect(geolocateIpTool.input.safeParse({ targets: ['8.8.8.8', target] }).success).toBe(false);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const result = await runToolContract(geolocateIpTool, { targets: [target] });
+    expect(result.structuredContent).toMatchObject({
+      results: [{ target, error: { reason: 'invalid_target' } }],
+      failedCount: 1,
+    });
+    expect(JSON.stringify(result.content)).toContain('invalid_target');
+    expect(lookupMock).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
     ['scalar', { target: '8.8.8' }],
-    ['batch', { targets: ['8.8.8.8', '1.1'] }],
+    ['scalar with empty batch', { target: '1.1', targets: [] }],
   ] as const)(
     'rejects non-canonical IPv4 in %s input on both surfaces without invoking DNS',
     async (_shape, input) => {

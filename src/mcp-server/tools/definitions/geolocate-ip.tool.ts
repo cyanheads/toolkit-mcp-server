@@ -8,7 +8,8 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { GEO_FIELD_MAX_LENGTH, getGeoService } from '@/services/geo/geo-service.js';
+import { GEO_FIELD_MAX_LENGTH, GEO_RECOVERY, getGeoService } from '@/services/geo/geo-service.js';
+import { GeoFailureReason } from '@/services/geo/types.js';
 import { NetworkTargetSchema } from '@/services/network/target.js';
 
 const GeoResultSchema = z
@@ -106,9 +107,11 @@ const BatchFailureSchema = z
     target: z.string().describe('The failed target as supplied.'),
     error: z
       .object({
-        reason: z
-          .enum(['unresolvable_host', 'private_target', 'rate_limited', 'provider_unavailable'])
-          .describe('Why this target could not be located.'),
+        reason: GeoFailureReason.describe('Why this target could not be located.'),
+        retryable: z
+          .boolean()
+          .optional()
+          .describe('Whether the provider failure may clear on retry.'),
         message: z.string().describe('Server-authored failure message.'),
         waitTimeSeconds: z
           .number()
@@ -126,7 +129,7 @@ const BatchFailureSchema = z
 export const geolocateIpTool = tool('toolkit_geolocate_ip', {
   title: 'toolkit-mcp-server: geolocate IP',
   description:
-    'Resolve a public IP or dotted hostname to country, region, city, coordinates, ASN, AS holder and name, organization, ISP, timezone, and proxy/hosting/mobile flags. Supply target for one lookup or targets for an ordered batch, never both; blank target and empty targets are unset. Batches process the first 100 positions (duplicates retained) and disclose every remainder in unprocessedTargets; at most 1000 inputs are accepted. Each batch position reports its result or an error with recovery, so cached and local outcomes survive quota refusals. The provider is called directly, never the target. Hostnames are DNS-resolved and resolvedIp names the located address. Private/reserved addresses have no public geolocation. Results are best-effort, city-level at best; VPNs, proxies, mobile NAT, and anycast defeat IP-to-location. Read proxy, hosting, and mobile before trusting coordinates: true describes infrastructure, not the user. org can name a customer or sub-allocation rather than the network operator; read isp, asHolder, and asName for the operator. Absent metadata remains unknown. Provider-supplied names are third-party registry text; content[] escapes them so they read as literal text, never as Markdown. source names the provider. Single and batch quotas are independent; cache hits consume neither quota.',
+    'Resolve a public IP or dotted hostname to country, region, city, coordinates, ASN, AS holder and name, organization, ISP, timezone, and proxy/hosting/mobile flags. Supply target for one lookup or targets for an ordered batch, never both; blank target and empty targets are unset. Batches process the first 100 positions (duplicates retained) and disclose every remainder in unprocessedTargets; at most 1000 inputs are accepted. Each processed string is trimmed for lookup only. Malformed strings return invalid_target without DNS. Each batch position reports its result or an error with recovery, so cached and local outcomes survive quota refusals. The provider is called directly, never the target. Hostnames are DNS-resolved and resolvedIp names the located address. Private/reserved addresses have no public geolocation. Results are best-effort, city-level at best; VPNs, proxies, mobile NAT, and anycast defeat IP-to-location. Read proxy, hosting, and mobile before trusting coordinates: true describes infrastructure, not the user. org can name a customer or sub-allocation rather than the network operator; read isp, asHolder, and asName for the operator. Absent metadata remains unknown. Provider-supplied names are third-party registry text; content[] escapes them so they read as literal text, never as Markdown. source names the provider. Single and batch quotas are independent; cache hits consume neither quota.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
   input: z
     .object({
@@ -138,7 +141,13 @@ export const geolocateIpTool = tool('toolkit_geolocate_ip', {
         .optional()
         .describe('One public IP or dotted hostname; mutually exclusive with nonempty targets.'),
       targets: z
-        .array(NetworkTargetSchema)
+        .array(
+          z
+            .string()
+            .describe(
+              'An IP address or dotted hostname. The original string is echoed even on failure.',
+            ),
+        )
         .max(1000)
         .optional()
         .describe(
@@ -178,6 +187,22 @@ export const geolocateIpTool = tool('toolkit_geolocate_ip', {
     ),
 
   errors: [
+    {
+      reason: 'provider_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The geolocation request failed or the provider returned an invalid reply.',
+      recovery: GEO_RECOVERY.provider_unavailable,
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'provider_access_denied',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The geolocation provider denied access to the configured endpoint.',
+      recovery: GEO_RECOVERY.provider_access_denied,
+      retryable: false,
+      thrownBy: 'service',
+    },
     {
       reason: 'rate_limited',
       code: JsonRpcErrorCode.RateLimited,
@@ -231,14 +256,18 @@ export const geolocateIpTool = tool('toolkit_geolocate_ip', {
       );
     if (result.results) {
       const text = result.results
-        .map((entry) =>
-          'error' in entry
-            ? `**${entry.target}**: ${entry.error.reason} — ${entry.error.message}\nRecovery: ${entry.error.recovery.hint}${entry.error.waitTimeSeconds === undefined ? '' : `\nWait: ${entry.error.waitTimeSeconds} seconds`}`
-            : formatGeo(entry),
-        )
+        .map((entry) => {
+          if (!('error' in entry)) return formatGeo(entry);
+          const { reason, retryable, message, recovery, waitTimeSeconds } = entry.error;
+          const target = escapeMarkdownInline(JSON.stringify(entry.target));
+          const retry =
+            retryable === undefined ? '' : retryable ? ' (retryable)' : ' (not retryable)';
+          const wait = waitTimeSeconds === undefined ? '' : `\nWait: ${waitTimeSeconds} seconds`;
+          return `**${target}**: ${reason}${retry} — ${escapeMarkdownInline(message)}\nRecovery: ${escapeMarkdownInline(recovery.hint)}${wait}`;
+        })
         .join('\n\n');
       sections.push(
-        `${text}\n\nFailed: ${result.failedCount}\nUnprocessed targets (resubmit): ${JSON.stringify(result.unprocessedTargets)}`,
+        `${text}\n\nFailed: ${result.failedCount}\nUnprocessed targets (resubmit): [${result.unprocessedTargets?.map((target) => escapeMarkdownInline(JSON.stringify(target))).join(',')}]`,
       );
     }
     return [{ type: 'text', text: sections.join('\n\n') }];
@@ -261,11 +290,11 @@ function formatGeo(result: z.infer<typeof GeoResultSchema>): string {
       .map(escapeMarkdownInline)
       .join(', ') || unknown;
   const coords =
-    result.latitude != null && result.longitude != null
-      ? `${result.latitude}, ${result.longitude}`
-      : unknown;
+    result.latitude == null && result.longitude == null
+      ? unknown
+      : `${result.latitude ?? unknown}, ${result.longitude ?? unknown}`;
   const lines = [
-    `**${result.target}** → ${result.resolvedIp}`,
+    `**${escapeMarkdownInline(result.target)}** → ${result.resolvedIp}`,
     `**Location:** ${place}`,
     `**Coordinates:** ${coords}`,
     `**Timezone:** ${text(result.timezone)}`,

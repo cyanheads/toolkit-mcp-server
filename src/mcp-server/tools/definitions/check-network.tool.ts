@@ -141,6 +141,14 @@ export const checkNetworkTool = tool('toolkit_check_network', {
 
   errors: [
     {
+      reason: 'egress_echo_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The public_ip echo service failed or returned no valid IPv4 address.',
+      recovery: 'Try the public_ip lookup again shortly.',
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
       reason: 'private_target_blocked',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The target, or every address a hostname target resolves to, is private/reserved/loopback/link-local and TOOLKIT_ALLOW_PRIVATE_NETWORK is off.',

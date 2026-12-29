@@ -21,7 +21,7 @@ it.each([
   {},
   { target: '', targets: [] },
   { target: '8.8.8.8', targets: ['1.1.1.1'] },
-  { targets: ['invalid'] },
+  { target: 'invalid' },
   { targets: Array<string>(1001).fill('8.8.8.8') },
 ])('rejects invalid or ambiguous input before work: %j', async (input) => {
   const fetch = vi.fn();
@@ -30,6 +30,102 @@ it.each([
   expect(result.structuredContent).toMatchObject({ error: { code: -32602 } });
   expect(fetch).not.toHaveBeenCalled();
   expect(dns).not.toHaveBeenCalled();
+});
+
+it('keeps non-string entries outside the batch schema', () => {
+  expect(geolocateIpTool.input.safeParse({ targets: [false] }).success).toBe(false);
+});
+
+it('keeps arbitrary batch strings literal in errors, successes and the unprocessed tail', async () => {
+  const invalid = '[x](https://example.org)\n# next\\*';
+  const padded = ' 8.8.8.8 ';
+  const tail = [invalid, ' unprocessed.test ', ''];
+  const targets = [padded, invalid, ...Array<string>(98).fill('10.0.0.1'), ...tail];
+  const fetch = vi.fn(async () => Response.json([{ status: 'success', query: '8.8.8.8' }]));
+  vi.stubGlobal('fetch', fetch);
+  const result = await runToolContract(geolocateIpTool, { target: ' ', targets });
+  const parsed = geolocateIpTool.output.parse(result.structuredContent);
+  expect(parsed.results?.slice(0, 2)).toMatchObject([
+    { target: padded, resolvedIp: '8.8.8.8' },
+    {
+      target: invalid,
+      error: { reason: 'invalid_target', recovery: { hint: expect.stringContaining('IP') } },
+    },
+  ]);
+  expect(parsed).toMatchObject({ failedCount: 99, unprocessedTargets: tail });
+  const text = readCommonMark(
+    result.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+  );
+  expect(text).toContain(padded);
+  expect(text).toContain(JSON.stringify(invalid));
+  expect(text).toContain(JSON.stringify(tail));
+  expect(text).toContain('invalid_target');
+  expect(text).not.toContain('⟨a⟩');
+  expect(dns).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ body: '[{"query":"8.8.8.8"}]' }),
+  );
+});
+
+it('bounds overlapping DNS and correlates out-of-order answers with misses and results', async () => {
+  let active = 0;
+  let peak = 0;
+  const completed: string[] = [];
+  dns.mockImplementation(async (name: string) => {
+    active++;
+    peak = Math.max(active, peak);
+    await Promise.resolve();
+    if (name === 'slow.test') await Promise.resolve();
+    active--;
+    completed.push(name);
+    if (name === 'fail.test') throw new Error('ENOTFOUND');
+    if (name === 'local.test') return { address: '10.0.0.1' };
+    return { address: name === 'slow.test' ? '8.8.8.8' : '1.1.1.1' };
+  });
+  const queries = ['8.8.8.8', ...Array<string>(97).fill('1.1.1.1')].map((query) => ({ query }));
+  const fetch = vi.fn(async () =>
+    Response.json(queries.map(({ query }) => ({ query, status: 'success' }))),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const targets = [
+    ' slow.test ',
+    'fast.test',
+    'fail.test',
+    'local.test',
+    ...Array<string>(96).fill('fast.test'),
+    'tail.test',
+  ];
+  const result = await getGeoService().lookupBatch(targets, createMockContext());
+  expect(peak).toBe(8);
+  expect(completed[0]).toBe('fast.test');
+  expect(completed).not.toContain('tail.test');
+  expect(result.results.slice(0, 4)).toMatchObject([
+    { target: ' slow.test ', resolvedIp: '8.8.8.8' },
+    { target: 'fast.test', resolvedIp: '1.1.1.1' },
+    { error: { reason: 'unresolvable_host' } },
+    { error: { reason: 'private_target' } },
+  ]);
+  expect(result.failedCount).toBe(2);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.objectContaining({ body: JSON.stringify(queries) }),
+  );
+});
+
+it('aborts pending DNS workers without pulling more positions or submitting misses', async () => {
+  const controller = new AbortController();
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  dns.mockImplementation(() => new Promise(() => {}));
+  const pending = getGeoService().lookupBatch(
+    Array<string>(100).fill('pending.test'),
+    createMockContext({ signal: controller.signal }),
+  );
+  controller.abort();
+  await expect(pending).rejects.toBe(controller.signal.reason);
+  expect(dns).toHaveBeenCalledTimes(8);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('accepts blank scalar or empty batch as unset, and serves an all-local batch without fetch', async () => {

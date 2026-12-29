@@ -5,6 +5,8 @@
  * @module services/geo/types
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
+
 /** Normalized geolocation result. */
 export type GeoResult = {
   /** The target as supplied (IP or hostname). */
@@ -48,14 +50,22 @@ export type GeoResult = {
   source: string;
 };
 
-/** Discriminator returned by the service so the tool can map it to a typed contract reason. */
-export type GeoFailureReason = 'unresolvable_host' | 'private_target';
+/** Reasons shared by service failures and the advertised batch result. */
+export const GeoFailureReason = z.enum([
+  'invalid_target',
+  'unresolvable_host',
+  'private_target',
+  'rate_limited',
+  'provider_unavailable',
+  'provider_access_denied',
+]);
 
 /** One failed input position; wait metadata is present for quota refusals. */
 export type GeoBatchFailure = {
   target: string;
   error: {
-    reason: GeoFailureReason | 'rate_limited' | 'provider_unavailable';
+    reason: z.infer<typeof GeoFailureReason>;
+    retryable?: boolean;
     message: string;
     waitTimeSeconds?: number;
     recovery: { hint: string };

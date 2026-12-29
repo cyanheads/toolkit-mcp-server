@@ -1161,7 +1161,6 @@ Ping-Statistik für 8.8.8.8:
     it.each(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'])(
       'moves past an address whose connect fails with %s and reports the one that opened',
       async (code) => {
-        // A connect with no route fails ECONNREFUSED under Bun, EHOSTUNREACH under Node.
         resolvesTo(V6_A, V4_A);
         socketsFollow({ event: 'error', payload: socketError(code) }, { event: 'connect' });
         const result = await probeName();

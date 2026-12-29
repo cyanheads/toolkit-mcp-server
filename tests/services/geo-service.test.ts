@@ -332,7 +332,7 @@ describe('GeoService', () => {
       vi
         .fn()
         .mockResolvedValue(
-          jsonResponse({ status: 'fail', message: 'reserved range', query: '0.0.0.1' }),
+          jsonResponse({ status: 'fail', message: 'reserved range', query: '45.33.32.156' }),
         ),
     );
     const error = await lookup('45.33.32.156').catch((e: unknown) => e);
@@ -397,7 +397,7 @@ describe('GeoService', () => {
     vi.stubEnv('TOOLKIT_GEO_RATE_LIMIT_PER_MIN', '2');
     resetServerConfig();
     initGeoService();
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(FULL_PAYLOAD));
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: 'success' }));
     vi.stubGlobal('fetch', fetchMock);
     // Distinct public IPs so the cache never short-circuits a provider call.
     await lookup('8.8.8.8');
@@ -502,6 +502,58 @@ describe('GeoService', () => {
     }
   });
 
+  it.each(['http://ip-api.com', 'http://ip-api.com/', 'https://pro.ip-api.com'])(
+    'keeps provider routes and selectors independent of base query and fragment on %s',
+    async (base) => {
+      vi.stubEnv('TOOLKIT_GEO_BASE_URL', `${base}?ignored=true#fragment`);
+      vi.stubEnv('TOOLKIT_GEO_API_KEY', 'test-key');
+      resetServerConfig();
+      initGeoService();
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(FULL_PAYLOAD))
+        .mockResolvedValueOnce(Response.json([CLOUDFLARE_PAYLOAD]));
+      vi.stubGlobal('fetch', fetch);
+      await lookup('8.8.8.8');
+      await getGeoService().lookupBatch(['1.1.1.1'], createMockContext());
+      const urls = fetch.mock.calls.map(([url]) => new URL(url));
+      expect(urls.map((url) => url.pathname)).toEqual(['/json/8.8.8.8', '/batch']);
+      for (const url of urls) {
+        expect(url.hash).toBe('');
+        expect([...url.searchParams.keys()]).toEqual(['fields', 'key']);
+        expect(url.searchParams.get('key')).toBe('test-key');
+        expect(requestedFields(url)).toEqual(
+          expect.arrayContaining(['status', 'query', 'lat', 'lon']),
+        );
+      }
+      expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+        method: 'POST',
+        body: '[{"query":"1.1.1.1"}]',
+      });
+    },
+  );
+
+  it.each(['/geo/v1', '/geo/v1/', '/geo%20gateway/v1'])(
+    'routes both endpoints under %s',
+    async (path) => {
+      vi.stubEnv('TOOLKIT_GEO_BASE_URL', `https://geo.example${path}?ignore=true#fragment`);
+      resetServerConfig();
+      initGeoService();
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(FULL_PAYLOAD))
+        .mockResolvedValueOnce(Response.json([CLOUDFLARE_PAYLOAD]));
+      vi.stubGlobal('fetch', fetch);
+      await lookup('8.8.8.8');
+      await getGeoService().lookupBatch(['1.1.1.1'], createMockContext());
+      const prefix = path.endsWith('/') ? path.slice(0, -1) : path;
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        `${prefix}/json/8.8.8.8`,
+        `${prefix}/batch`,
+      ]);
+    },
+  );
+
   it('honors a provider base URL + API key from config', async () => {
     vi.stubEnv('TOOLKIT_GEO_BASE_URL', 'https://pro.ip-api.example');
     vi.stubEnv('TOOLKIT_GEO_API_KEY', 'secret-key');
@@ -536,7 +588,7 @@ describe('GeoService', () => {
     vi.stubEnv('TOOLKIT_GEO_RATE_LIMIT_PER_MIN', String(GEO_CACHE_MAX_ENTRIES * 2));
     resetServerConfig();
     initGeoService();
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(FULL_PAYLOAD));
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: 'success' }));
     vi.stubGlobal('fetch', fetchMock);
 
     // 9.0.0.0/8 is routable public space, so every address clears the guard.
