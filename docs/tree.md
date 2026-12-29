@@ -1,6 +1,6 @@
 # toolkit-mcp-server - Directory Structure
 
-Generated on: 2026-12-21 04:35:28
+Generated on: 2026-12-29 14:19:34
 
 ```text
 toolkit-mcp-server/
@@ -138,7 +138,6 @@ toolkit-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -156,13 +155,15 @@ toolkit-mcp-server/
 │   │       ├── definitions/
 │   │       │   ├── check-network.tool.ts
 │   │       │   ├── check-system.tool.ts
+│   │       │   ├── convert-time.tool.ts
 │   │       │   ├── encode-value.tool.ts
 │   │       │   ├── generate-id.tool.ts
 │   │       │   ├── generate-qr.tool.ts
 │   │       │   ├── geolocate-ip.tool.ts
 │   │       │   ├── hash-value.tool.ts
 │   │       │   └── inspect-id.tool.ts
-│   │       └── crockford.ts
+│   │       ├── crockford.ts
+│   │       └── time.ts
 │   ├── services/
 │   │   ├── geo/
 │   │   │   ├── geo-service.ts
@@ -192,13 +193,16 @@ toolkit-mcp-server/
 │   └── tools/
 │       ├── check-network.tool.test.ts
 │       ├── check-system.tool.test.ts
+│       ├── convert-time.tool.test.ts
 │       ├── encode-value.tool.test.ts
+│       ├── form-inputs.test.ts
 │       ├── generate-id.tool.test.ts
 │       ├── generate-qr.tool.test.ts
 │       ├── geo-batch.test.ts
 │       ├── geolocate-ip.tool.test.ts
 │       ├── hash-value.tool.test.ts
 │       ├── inspect-id.tool.test.ts
+│       ├── provider-errors.test.ts
 │       └── wire-contract.test.ts
 ├── .dockerignore
 ├── .env.example

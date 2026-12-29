@@ -2,9 +2,9 @@
 
 **Server:** toolkit-mcp-server
 **Version:** 2.5.0
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0 (via the framework — not a direct dependency)
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0 (via the framework — not a direct dependency)
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -98,7 +98,7 @@ export const encodeValueTool = tool('toolkit_encode_value', {
 });
 ```
 
-This server defines **no resources and no prompts** — eight tools, two services, and one published skill, which the framework lists in `resources/list` as `skill://toolkit-guide/SKILL.md`. When adding a resource or prompt later, read the `add-resource` / `add-prompt` skills for the builder shape.
+This server defines **no resources and no prompts** — nine tools, two services, and one published skill, which the framework lists in `resources/list` as `skill://toolkit-guide/SKILL.md`. When adding a resource or prompt later, read the `add-resource` / `add-prompt` skills for the builder shape.
 
 ### Service (init / accessor singleton)
 
@@ -157,7 +157,7 @@ export function getServerConfig() {
 
 `parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`TOOLKIT_GEO_CACHE_TTL_SECONDS`) not the path (`geoCacheTtlSeconds`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
 
-Parse the full server configuration and assemble the mutable `tools` array inside `createApp({ setup })`, after framework `.env` loading and before registry construction. Keep one authoritative parse for gate flags and service initialization. Geo supports scalar `target` or ordered `targets` (first 100 positions, 1000-input ceiling, every remainder disclosed); single/batch quotas default to 45/15 via `TOOLKIT_GEO_RATE_LIMIT_PER_MIN` / `TOOLKIT_GEO_BATCH_RATE_LIMIT_PER_MIN`. Cache hits are free, endpoint cooldowns are independent, and provider 429 is never retried.
+Parse the full server configuration and assemble the mutable `tools` array inside `createApp({ setup })`, after framework `.env` loading and before registry construction. Keep one authoritative parse for gate flags and service initialization. Geo supports scalar `target` or ordered `targets` (first 100 positions, 1000-input ceiling, every remainder disclosed); single/batch quotas default to 45/15 via `TOOLKIT_GEO_RATE_LIMIT_PER_MIN` / `TOOLKIT_GEO_BATCH_RATE_LIMIT_PER_MIN`. Each processed string is validated before DNS, with up to eight lookups running at once. Cache hits are free, endpoint cooldowns are independent, and provider 429 is never retried.
 
 For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
 
@@ -279,7 +279,7 @@ src/
       target.ts                         # Shared target schema + private-range classifier
   mcp-server/
     tools/definitions/
-      *.tool.ts                         # Eight tool definitions — six always-on, two gated
+      *.tool.ts                         # Nine tool definitions — seven always-on, two gated
   utils/
     strict-decode.ts                    # Strict hex / base64 / base64url decoder shared by hash_value and encode_value
 skills/
@@ -374,7 +374,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -449,7 +449,7 @@ import { getGeoService } from '@/services/geo/geo-service.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Regex/length constraints: declare them plainly on a `readOnlyHint: true` tool, where the framework reads a refused `''` as unset; on a tool that writes, wrap the field in the `blankAsUnset` helper from `add-tool`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch

@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/toolkit-mcp-server</h1>
-  <p><b>Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.</b>
-  <div>8 Tools • 1 Skill</div>
+  <p><b>Generate and inspect IDs, convert times, hash and encode values, create QR codes and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.</b>
+  <div>9 Tools • 1 Skill</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-2.5.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/toolkit-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/toolkit-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/toolkit-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-2.5.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/toolkit-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/toolkit-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/toolkit-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,7 +29,7 @@
 
 ## Overview
 
-Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate a public IP or hostname. Only geolocation and the optional network diagnostics make network calls.
+Generate and inspect IDs, convert timestamps and time zones, create QR codes and hashes, encode and decode values, and geolocate a public IP or hostname. Only geolocation and the optional network diagnostics make network calls.
 
 ### Tools
 
@@ -37,12 +37,13 @@ Generate and inspect IDs, create QR codes and hashes, encode and decode values, 
 |:---|:---|
 | `toolkit_hash_value` | Generate a digest or HMAC (sha256/sha384/sha512/sha1/md5) as hex, base64, base64url, or SRI, or constant-time-compare a value against an expected digest or signature |
 | `toolkit_generate_id` | Mint cryptographically random UUIDv4, UUIDv7, or ULID identifiers, up to 1000 per call |
-| `toolkit_inspect_id` | Read UUID versions and variants, and extract timestamps from UUIDv7 and ULID identifiers |
+| `toolkit_inspect_id` | Read UUID versions and variants, and extract timestamps from UUIDv1, UUIDv6, UUIDv7 and ULID identifiers |
+| `toolkit_convert_time` | Read the server clock or convert a Unix timestamp or ISO date and time to UTC and IANA time zones |
 | `toolkit_generate_qr` | Encode text or a URL as a QR code in SVG, base64 PNG, or terminal half-blocks |
-| `toolkit_encode_value` | Encode or decode base64, base64url, hex, URL percent-encoding, or form (`application/x-www-form-urlencoded`) |
+| `toolkit_encode_value` | Encode or decode one value or a batch in base64, base64url, hex, URL percent-encoding, or form (`application/x-www-form-urlencoded`) |
 | `toolkit_geolocate_ip` | Resolve a public IP or hostname to country, city, coordinates, ASN, and timezone |
 | `toolkit_check_network` | **Gated, off by default.** Ping, traceroute, TCP connectivity, or IPv4 egress-IP check from the server host |
-| `toolkit_check_system` | **Gated, off by default.** OS, CPU, memory, load average, or network interfaces of the server host |
+| `toolkit_check_system` | **Gated, off by default.** OS, CPU, memory, root disk space, load average, or network interfaces of the server host |
 
 ### Skill
 
@@ -58,9 +59,11 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 
 - `value` read per `inputEncoding` (`utf8` default, `hex`, `base64`); `algorithm` is `sha256` (default), `sha384`, or `sha512`, with `sha1` and `md5` for checksum compatibility and verifying existing HMAC-SHA1 signatures only; `operation` is `generate` or `compare`, and when omitted it compares if `expected` is sent
 - A non-empty `secret` makes the digest an HMAC keyed by it, for webhook signatures (GitHub's `X-Hub-Signature-256` pastes into `expected` as-is) and HS256 JWT signatures; `secretEncoding` is `utf8` (default), `hex`, `base64`, or `base64url` (a JWK `k`). The result then carries `hmac: true`, and the secret is never echoed in the result or an error; a secret invalid for its encoding fails as `invalid_secret_encoding`
+- Hex, base64 and base64url data and keys ignore whitespace. Strip the BEGIN and END lines from a PEM file. A whitespace-only encoded key fails. UTF-8 keeps all whitespace, including trailing newlines
 - `generate` returns `digest` in `digestEncoding` (`hex` default, `base64`, unpadded `base64url`, or `sri` for plain SHA-2 digests, where an HMAC fails as `sri_with_secret`) plus `lengthInBytes`; `compare` returns `matches` against `expected`, pasted as published: hex, base64, or base64url, bare or prefixed (`sha256:<digest>`, `sha256=<digest>`, or hyphenated `SHA-256: <digest>`); SRI, including a multi-entry npm `integrity` value; or one checksum-file line as `sha256sum`, `shasum`, `md5`, or `openssl dgst` prints it (including `HMAC-`-tagged `openssl dgst -hmac` lines when `secret` is supplied)
+- Compare a certificate’s DER bytes against colon-separated hex pairs, bare or labeled (`SHA256:` or `sha256 Fingerprint=`). For `Content-Digest` or `Repr-Digest`, pass the header value, including the colons around each base64 digest. Select the algorithm to check. `sha` means SHA-1. A registered key such as `sha-256` takes precedence over its shorthand `sha256`. For a repeated key, the last value wins
 - Padding alone (`=` or `==`) is invalid as a base64 or base64url value, secret, or expected digest. An empty `value` hashes zero bytes and an empty `secret` leaves the digest unkeyed
-- A bad `expected` fails as `expected_malformed` (including a whole multi-line checksum file, with a hint to pass the file's own line, hex split by whitespace, with a hint to join it or, for a line naming a file only in hex digits, to pass `<hex> *<file>`, and an unrecognized prefix such as `v0=` or `v1=` before an algorithm-sized digest, naming the prefix to strip), `expected_length_mismatch` (the hint names the algorithm that length fits), `expected_algorithm_mismatch` (a tag, prefix, or SRI entry naming another algorithm), `expected_plain_with_secret` (an SRI value or a plain tagged checksum line with `secret`, since both carry plain digests), or `expected_hmac_without_secret` (an `HMAC-`-tagged line without `secret`); unpaired UTF-16 surrogates in `utf8` `value` or `secret` fail as `invalid_input_encoding` / `invalid_secret_encoding`
+- A bad `expected` fails as `expected_malformed` (including a whole multi-line checksum file, with a hint to pass the file's own line, hex split by whitespace, with a hint to join it or, for a line naming a file only in hex digits, to pass `<hex> *<file>`, and an unrecognized prefix such as `v0=`, `v1=` or `v1,` before an algorithm-sized digest, naming the prefix to strip), `expected_length_mismatch` (a known unlabeled length suggests an algorithm), `expected_algorithm_mismatch` (a tag, prefix, or SRI entry naming another algorithm), `expected_plain_with_secret` (an SRI value, a plain tagged checksum, a `Fingerprint=` line or a digest dictionary with `secret`), or `expected_hmac_without_secret` (an `HMAC-`-tagged line without `secret`); unpaired UTF-16 surrogates in `utf8` `value` or `secret` fail as `invalid_input_encoding` / `invalid_secret_encoding`
 
 ---
 
@@ -74,8 +77,18 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 ### `toolkit_inspect_id` <sub>tool</sub>
 
 - Pass one `id` or a nonempty `ids` array. For example, `{"id":"017f22e2-79b0-7cc3-98c4-dc0c0c07398f"}` returns UUID version `7`, variant `rfc9562`, `timestampMs` `1645557742000` and `timestampIso` `2022-02-22T19:22:22.000Z` in `results[0]`
-- UUIDs accept mixed case, braces, `urn:uuid:` and compact 32-digit hex. Only RFC-variant UUIDv7 and ULIDs carry timestamps in the result
+- UUIDs accept mixed case, braces, `urn:uuid:` and compact 32-digit hex. The tool ignores surrounding whitespace for matching and echoes the original string. A blank `id` counts as absent. A blank array entry is an invalid row
+- ULIDs and RFC-variant UUIDv7 carry millisecond timestamps. UUIDv1 and UUIDv6 timestamps are floored to milliseconds and omitted before 1970, since Bluetooth UUIDs can share the v1 layout
 - `results` preserves input order and duplicates. Invalid strings yield `reason: "invalid_id"` and count toward `failedCount`. For more than 1,000 IDs, pass the returned `unprocessedIds` as the next `ids` array
+
+---
+
+### `toolkit_convert_time` <sub>tool</sub>
+
+- Omit `time` or leave it blank for the server clock. `{"time":"1300819380","timeZones":["America/New_York"]}` returns `2011-03-22T18:43:00.000Z` and local `2011-03-22T14:43:00.000` with `utcOffset` `-04:00`
+- For numeric input, absolute values below `1e11`, `1e14` and `1e17` default to seconds, milliseconds and microseconds respectively, then nanoseconds. Quote large integers. Set `epochUnit` explicitly for early dates. The result records the unit used, `epochSeconds`, `epochMs`, `iso`, `now` and `secondsFromNow` (negative for past times)
+- Give an ISO date or local date-time a `fromTimeZone` such as `Europe/Paris`. Omit it for epochs and times with an explicit offset. Skipped local times fail. For a repeated time, resubmit with one of the reported offsets
+- `timeZones` sets the output zones in order. Blank entries are ignored. With no zones left, the result uses UTC
 
 ---
 
@@ -90,8 +103,9 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 ### `toolkit_encode_value` <sub>tool</sub>
 
 - `operation` (`encode` or `decode`) and `encoding` (`base64`, `base64url`, `hex`, `url`, `form`) are required; whitespace in `hex`, `base64`, and `base64url` input is ignored, so wrapped MIME and PEM bodies decode as-is. `url` keeps `+` literal; `form` implements WHATWG `application/x-www-form-urlencoded` (space ↔ `+`, `!'()~` percent-escaped)
-- Encode rejects unpaired UTF-16 surrogates as `invalid_text`. Decode returns `result` as `utf8` text unless `outputEncoding` asks for `hex`, `base64`, or unpadded `base64url`, which returns the bytes losslessly and transcodes between encodings; malformed input fails as `decode_failed`, and binary bytes as `decode_not_utf8` rather than with replacement characters
+- `encode` rejects unpaired UTF-16 surrogates as `invalid_text`. `decode` rejects malformed input as `decode_failed`. By default invalid UTF-8 fails as `decode_not_utf8`. Choose `outputEncoding` `hex`, `base64` or unpadded `base64url` for lossless byte conversion, or `windows-1252` for legacy text. For URL or form data that setting affects escaped bytes only, so `ö%F6` reads as `öö`
 - Base64 and base64url accept optional padding on a payload. Padding alone fails as `decode_failed`
+- Supply one `value` or a `values` array. A batch uses the same settings for each entry. `results` holds a `result` or the original `value` and an `error` with recovery. `failedCount` covers the first 1,000 positions. Resubmit `unprocessedValues` as `values` for the rest. An empty string alone is data and counts as unset beside a nonempty batch
 
 ---
 
@@ -99,17 +113,20 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 
 - `target` is an IPv4/IPv6 address or a dotted hostname, DNS-resolved first; private or reserved addresses, and public-format ones the provider reports as unlocatable, fail as `private_target`, unresolvable hostnames as `unresolvable_host`
 - Or send `targets` (up to 1000) instead, never both: the first 100 return ordered `results` with per-target errors, `failedCount` counts failures, and `unprocessedTargets` lists the rest to resubmit
+- Batch entries keep their original spelling. Surrounding whitespace is ignored for lookup. A malformed string gets an `invalid_target` row before DNS. Up to eight DNS lookups run at a time per batch
 - A mapped IPv6 address such as `::ffff:1.1.1.1` retains its spelling in `resolvedIp` even when the batch provider echoes `1.1.1.1`
 - Returns `country`, `countryCode`, `region`, `city`, `latitude`/`longitude`, `asn`, `asHolder`, `asName`, `org`, `isp`, and `timezone` with `resolvedIp` and `source`; a `true` in `proxy`, `hosting`, or `mobile` means the location describes infrastructure, not a person
 - `org` can name a customer or sub-allocation (`APNIC and Cloudflare DNS Resolver project` for `1.1.1.1`); `isp`, `asHolder`, and `asName` (`CLOUDFLARENET`) name the network operator. With no `org` from the provider, `org` carries `asHolder`, then `isp`
 - Uses the keyless ip-api free tier over plaintext HTTP by default (`TOOLKIT_GEO_BASE_URL`, `TOOLKIT_GEO_API_KEY`); results are cached per resolved IP
 - Single and batch lookups have separate rate limits (`TOOLKIT_GEO_RATE_LIMIT_PER_MIN=45`, `TOOLKIT_GEO_BATCH_RATE_LIMIT_PER_MIN=15`); refusals report `rate_limited` with seconds to wait, and cache hits stay free
+- `provider_access_denied` requires the operator to check the endpoint and API key. Retry `provider_unavailable` later. A provider error on a batch request leaves cached and local outcomes intact
 
 ---
 
 ### `toolkit_check_network` <sub>tool</sub>
 
 - `mode` is `ping`, `traceroute`, `connectivity`, or `public_ip` (the host's IPv4 egress address; it can't show whether IPv6 egress works); `target` is required except for `public_ip`, and `port` (1–65535) for `connectivity`; `count` 1–10 pings (default 3), `timeoutMs` 100–30000 (default 3000, one budget across every address for `connectivity`); `family` `4` or `6` probes one address family
+- `egress_echo_unavailable` means the IPv4 echo service failed to supply an address. Retry later
 - A hostname resolves once to all its addresses, tried in turn and alternating IPv4 and IPv6 until one gives a result; `resolvedIp` names the address whose result is reported
 - A silent host is `reachable: false`, not an error; `ping` adds `rttMs`, `sent`, `received`, and `packetLossPercent`, `connectivity` adds `outcome` (`open`, `refused`, `timeout`, `unreachable`), and `traceroute` returns `hops`; a hostname that won't resolve fails as `unreachable` in every mode, as does ping or traceroute when its binary gives no result for any address tried (missing, stopped at its time limit, or exited with an error), and a `family` the target has no address in fails as `family_mismatch`
 - Registered only when `TOOLKIT_ENABLE_NET_DIAGNOSTICS=true`; unless `TOOLKIT_ALLOW_PRIVATE_NETWORK=true`, a hostname's private and reserved addresses are skipped, a target with nothing else fails as `private_target_blocked`, and error messages count those addresses instead of naming them
@@ -118,7 +135,9 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 
 ### `toolkit_check_system` <sub>tool</sub>
 
-- `what` is `os`, `cpu`, `memory`, `load`, or `interfaces`; exactly one matching facet object is populated
+- `what` is `os`, `cpu`, `memory`, `disk`, `load`, or `interfaces`; exactly one matching facet object is populated
+- `cpu.cores` counts host logical cores for interpreting `load`. `availableParallelism` estimates what this process can use. Unknown `speedMhz` is omitted
+- `disk` reports `path`, `totalBytes`, `freeBytes` and `availableBytes` for the root filesystem (the container root or Windows system drive). Use `availableBytes` for unprivileged writes. A failed read returns `disk_stats_unavailable`
 - `os` names the runtime (`runtime` is `bun` or `node`, `runtimeVersion` its version) beside `nodeVersion`, the Node.js version the process reports
 - `memory.availableBytes` is the allocation headroom, the same figure under Bun and Node, and `limitBytes` appears under a container memory limit; `totalBytes`, `freeBytes`, and `usedBytes` are raw OS figures, and on macOS `freeBytes` is free pages alone, so `usedBytes` counts reclaimable cache as used there
 - Under Bun on macOS the headroom is read from the host's page statistics; when they can't be read the call fails as `memory_stats_unavailable` instead of reporting free pages
@@ -130,7 +149,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 Toolkit-specific:
 
-- Hashing, ID generation and inspection, QR encoding, and encode/decode run in-process on `node:crypto`, `Buffer`, and the `qrcode` library, with no upstream calls
+- Hashing, ID generation and inspection, time conversion, QR encoding, and encode/decode run in-process on `node:crypto`, `Buffer`, `Intl`, and the `qrcode` library, with no upstream calls
 - Geolocation calls the provider, never the target, and checks the DNS-resolved IP against private ranges, so a hostname can't reach an internal address
 - Fail-closed gating: `toolkit_check_network` and `toolkit_check_system` are absent from `tools/list` unless enabled. Both report on the server's host, not the caller's, so they belong on local or self-hosted deployments
 - Two-tier network gate: with diagnostics on, private, loopback, link-local, and reserved targets (the cloud-metadata endpoint included) stay blocked until `TOOLKIT_ALLOW_PRIVATE_NETWORK=true`
@@ -230,7 +249,7 @@ MCP_TRANSPORT_TYPE=http MCP_HTTP_PORT=3010 bun run start:http
 
 ### Prerequisites
 
-- [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+- [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 - No API key needed — geolocation uses the keyless [ip-api](https://ip-api.com/) free tier by default.
 
 ### Installation
@@ -263,7 +282,7 @@ All variables are optional.
 | `TOOLKIT_ENABLE_SYSTEM_INFO` | Register the gated `toolkit_check_system` tool. | `false` |
 | `TOOLKIT_ALLOW_PRIVATE_NETWORK` | With network diagnostics on, permit private, reserved, loopback, and link-local targets. | `false` |
 | `TOOLKIT_GEO_API_KEY` | API key for the geolocation endpoint, if it requires one. | none |
-| `TOOLKIT_GEO_BASE_URL` | Base URL for an ip-api-compatible endpoint. The keyless default is plaintext HTTP; ip-api's HTTPS endpoint needs a paid key. | `http://ip-api.com` |
+| `TOOLKIT_GEO_BASE_URL` | Base URL for an ip-api-compatible endpoint. Paths are preserved before `/json/` and `/batch`. Base query strings and fragments are ignored. The keyless default is plaintext HTTP; ip-api's HTTPS endpoint needs a paid key. | `http://ip-api.com` |
 | `TOOLKIT_GEO_CACHE_TTL_SECONDS` | In-memory geolocation cache TTL in seconds. | `3600` |
 | `TOOLKIT_GEO_RATE_LIMIT_PER_MIN` | Max geolocation requests per minute; cache hits don't count. | `45` |
 | `TOOLKIT_GEO_BATCH_RATE_LIMIT_PER_MIN` | Max batch geolocation requests per minute, counted separately. | `15` |
@@ -320,9 +339,9 @@ The Dockerfile defaults to HTTP transport, stateless session mode, and logs to `
 
 | Directory | Purpose |
 |:---|:---|
-| `src/index.ts` | `createApp()` entry point — registers the six always-on tools, and the two gated tools only behind their flags. |
+| `src/index.ts` | `createApp()` entry point — registers the seven always-on tools, and the two gated tools only behind their flags. |
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
-| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Eight tools, six always-on and two gated. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Nine tools, seven always-on and two gated. |
 | `src/services/geo` | Geolocation service — DNS resolution, provider call with retry, normalization, in-memory cache. |
 | `src/services/network` | Network-diagnostic service plus the shared target schema and private-range classifier. |
 | `src/utils` | Strict hex / base64 / base64url decoder shared by `toolkit_hash_value` and `toolkit_encode_value`. |
