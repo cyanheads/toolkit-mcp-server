@@ -31,6 +31,20 @@ const reasonOf = (args: unknown): string | undefined => {
 };
 
 describe('toolkit_encode_value', () => {
+  it('keeps whitespace from a scalar text alias on both surfaces', async () => {
+    const result = await runToolContract(encodeValueTool, {
+      operation: 'encode',
+      encoding: 'form',
+      text: '  ',
+    } as never);
+    expect(result.structuredContent).toEqual({
+      operation: 'encode',
+      encoding: 'form',
+      result: '++',
+    });
+    expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining('\n++\n') }]);
+  });
+
   it.each([
     ['base64', 'aGVsbG8gd29ybGQ='],
     ['base64url', 'aGVsbG8gd29ybGQ'],
@@ -180,6 +194,170 @@ const SHA256_ABC_B64 = Buffer.from(SHA256_ABC_HEX, 'hex').toString('base64');
 
 /** The eight PNG signature bytes. */
 const PNG_MAGIC_HEX = '89504e470d0a1a0a';
+
+describe('Windows-1252 and ordered batches', () => {
+  const decodeUrl = { operation: 'decode', encoding: 'url' } as const;
+  const outputEncoding = 'windows-1252';
+
+  it.each([
+    ['url', 'G%F6del%2C%20Escher', 'Gödel, Escher'],
+    ['form', 'caf%E9+cr%E8me', 'café crème'],
+    ['url', 'ö%F6+%2B', 'öö++'],
+    ['form', 'ö%F6+%2B', 'öö +'],
+    ['hex', '93e992', '“é’'],
+    ['base64', 'k+mS', '“é’'],
+    ['base64url', 'k-mS', '“é’'],
+    [
+      'hex',
+      '808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f',
+      '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ',
+    ],
+  ])('reads %s %s only when requested', async (encoding, value, result) => {
+    const input = { operation: 'decode', encoding, value };
+    const reply = await runToolContract(encodeValueTool, { ...input, outputEncoding } as never);
+    expect(reply.structuredContent).toEqual({
+      operation: 'decode',
+      encoding,
+      outputEncoding,
+      result,
+    });
+    expect(reply.content).toMatchObject([{ text: expect.stringContaining(result) }]);
+    const { error, text } = await runWireError(encodeValueTool, input);
+    expect(error.data.reason).toBe('decode_not_utf8');
+    expect(error.data.recovery.hint).toContain(outputEncoding);
+    expect(text).toContain(error.data.recovery.hint);
+  });
+
+  it.each([
+    ['utf8', '%00', '\0'],
+    ['windows-1252', '%0D', '\r'],
+    ['windows-1252', '%93%00%0D%0A```%0D%94', '“\0\r\n```\r”'],
+    ['utf8', '\ud800\n```', '\ud800\n```'],
+    ['windows-1252', '\udfff%00%0D%0A```', '\udfff\0\r\n```'],
+  ] as const)(
+    'keeps exceptional scalar %s text reversible in CommonMark (%j)',
+    async (output, value, expected) => {
+      const input = { ...decodeUrl, outputEncoding: output, value };
+      const reply = await runToolContract(encodeValueTool, input);
+      const data = { ...decodeUrl, outputEncoding: output, result: expected };
+      expect(reply.structuredContent).toEqual(data);
+      const block = reply.content[0];
+      if (block?.type !== 'text') throw new Error('Missing decoded text');
+      expect(readCommonMark(block.text)).toBe(`⟨fence:${JSON.stringify(reply.structuredContent)}⟩`);
+    },
+  );
+
+  it('keeps malformed escapes distinct and rejects decode options on encode', () => {
+    expect(reasonOf({ ...decodeUrl, outputEncoding, value: '%A' })).toBe('decode_failed');
+    expect(reasonOf({ operation: 'encode', encoding: 'url', outputEncoding, values: [''] })).toBe(
+      'output_encoding_not_applicable',
+    );
+  });
+
+  it('preserves mixed rows and scalar recovery in fenced JSON', async () => {
+    const values = ['G%C3%B6del', 'G%F6del', '%\n```', 'G%C3%B6del', ''];
+    const result = await runToolContract(encodeValueTool, {
+      ...decodeUrl,
+      value: '',
+      values,
+    } as never);
+    const failures = await Promise.all(
+      values.slice(1, 3).map(async (value) => {
+        const { error } = await runWireError(encodeValueTool, { ...decodeUrl, value });
+        return {
+          value,
+          error: {
+            message: error.message,
+            reason: error.data.reason,
+            recovery: error.data.recovery,
+          },
+        };
+      }),
+    );
+    expect(result.structuredContent).toEqual({
+      ...decodeUrl,
+      outputEncoding: 'utf8',
+      failedCount: 2,
+      unprocessedValues: [],
+      results: [{ result: 'Gödel' }, ...failures, { result: 'Gödel' }, { result: '' }],
+    });
+    expect(result.content).toEqual([
+      { type: 'text', text: `\`\`\`json\n${JSON.stringify(result.structuredContent)}\n\`\`\`` },
+    ]);
+  });
+
+  it('isolates invalid text even in an all-failure batch', async () => {
+    const batch = await run({ operation: 'encode', encoding: 'form', values: ['\ud800'] });
+    expect(batch).toMatchObject({
+      failedCount: 1,
+      results: [
+        {
+          value: '\ud800',
+          error: {
+            reason: 'invalid_text',
+            recovery: { hint: expect.stringContaining('UTF-8') },
+          },
+        },
+      ],
+    });
+    expect(batch).not.toHaveProperty('outputEncoding');
+  });
+
+  it('discloses every position beyond the limit on both surfaces', async () => {
+    const values = [...Array<string>(1000).fill('%93%E9%92'), '%', 'tail\n```'];
+    const reply = await runToolContract(encodeValueTool, {
+      ...decodeUrl,
+      values,
+      outputEncoding,
+    } as never);
+    expect(reply.structuredContent).toEqual({
+      ...decodeUrl,
+      outputEncoding,
+      results: Array(1000).fill({ result: '“é’' }),
+      failedCount: 0,
+      unprocessedValues: ['%', 'tail\n```'],
+    });
+    expect(reply.content).toMatchObject([
+      { text: expect.stringContaining(JSON.stringify(reply.structuredContent)) },
+    ]);
+  });
+
+  it('normalizes only empty selectors and preserves whitespace as data', async () => {
+    expect(await run({ ...decodeUrl, value: '', values: [] })).toEqual({
+      ...decodeUrl,
+      result: '',
+      outputEncoding: 'utf8',
+    });
+    for (const fields of [
+      {},
+      { values: [] },
+      { value: ' ', values: [''] },
+      { input: 'x', values: ['a'] },
+    ]) {
+      const { error } = await runWireError(encodeValueTool, { ...decodeUrl, ...fields });
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    }
+  });
+
+  it('encodes a full batch with no remainder and stops on cancellation', async () => {
+    const input = encodeValueTool.input.parse({
+      operation: 'encode',
+      encoding: 'form',
+      values: Array<string>(1000).fill(' +'),
+    });
+    expect(await run(input)).toEqual({
+      operation: 'encode',
+      encoding: 'form',
+      results: Array(1000).fill({ result: '+%2B' }),
+      failedCount: 0,
+      unprocessedValues: [],
+    });
+    const signal = AbortSignal.abort(new Error('batch cancelled'));
+    expect(() =>
+      encodeValueTool.handler(input, createMockContext({ signal, errors: encodeValueTool.errors })),
+    ).toThrow(signal.reason);
+  });
+});
 
 describe('toolkit_encode_value byte-preserving decode', () => {
   it.each([
@@ -498,8 +676,20 @@ describe('toolkit_encode_value base64url outputEncoding', () => {
     const output = z.toJSONSchema(encodeValueTool.output) as {
       properties: Record<string, { enum?: unknown[] }>;
     };
-    expect(input.properties.outputEncoding?.enum).toEqual(['utf8', 'hex', 'base64', 'base64url']);
-    expect(output.properties.outputEncoding?.enum).toEqual(['utf8', 'hex', 'base64', 'base64url']);
+    expect(input.properties.outputEncoding?.enum).toEqual([
+      'utf8',
+      'hex',
+      'base64',
+      'base64url',
+      'windows-1252',
+    ]);
+    expect(output.properties.outputEncoding?.enum).toEqual([
+      'utf8',
+      'hex',
+      'base64',
+      'base64url',
+      'windows-1252',
+    ]);
   });
 });
 
@@ -685,6 +875,12 @@ describe('toolkit_encode_value UTF-16 surrogate validation and form encoding', (
     };
     expect(input.properties.encoding?.enum).toEqual(['base64', 'base64url', 'hex', 'url', 'form']);
     expect(output.properties.encoding?.enum).toEqual(['base64', 'base64url', 'hex', 'url', 'form']);
-    expect(input.properties.outputEncoding?.enum).toEqual(['utf8', 'hex', 'base64', 'base64url']);
+    expect(input.properties.outputEncoding?.enum).toEqual([
+      'utf8',
+      'hex',
+      'base64',
+      'base64url',
+      'windows-1252',
+    ]);
   });
 });
