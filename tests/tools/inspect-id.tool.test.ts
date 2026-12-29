@@ -41,7 +41,7 @@ it('accepts canonical and compact forms, with either wrapper', async () => {
   );
 });
 
-it('returns all version and variant nibbles, disclosing only RFC v7 timestamps', async () => {
+it('returns all version and variant nibbles for zero-valued time fields', async () => {
   const rows = [];
   for (let version = 0; version < 16; version++) {
     for (const [variant, digits] of Object.entries({
@@ -84,12 +84,16 @@ it('covers the 48-bit range and the full ULID alphabet in either case', async ()
 it('keeps malformed strings as failed rows, including singletons', async () => {
   const ids = [
     '',
+    '  ',
+    `{ ${v7}}`,
+    `urn:uuid: ${v7}`,
+    v7.replace('-', ' -'),
+    '01ARZ3NDEKTS V4RRFFQ69G5FAV',
     malformed,
     `{${v7}`,
     `${v7}}`,
     `{{${v7}}}`,
     `urn:uuid:{${v7}}`,
-    `${v7}\n`,
     v7.replace('-', ''),
     v7.replace('F', 'g'),
     '0'.repeat(25),
@@ -98,9 +102,8 @@ it('keeps malformed strings as failed rows, including singletons', async () => {
     ...Array.from('iIlLoOuUſK', (c) => `${'0'.repeat(25)}${c}`),
     `${'0'.repeat(24)}ß`,
     `${'0'.repeat(25)}\n`,
-    `${'0'.repeat(26)}\n`,
   ];
-  await check({ id: '' }, [{ id: '', reason: 'invalid_id' }], 1);
+  await check({ id: malformed }, [{ id: malformed, reason: 'invalid_id' }], 1);
   await check(
     { ids },
     ids.map((id) => ({ id, reason: 'invalid_id' })),
@@ -121,11 +124,55 @@ it.each([999, 1000, 1001, 4097])(
   },
 );
 
-it.each([{}, { id: '', ids: [v7] }, { id: v7, ids: [v7] }, { ids: [] }, { id: v7, ids: [] }])(
+it.each(['', '  '])('treats blank id %j as absent', async (id) => {
+  await check({ id, ids: [v7] }, [{ id: v7, ...rfc, ...example }]);
+});
+
+it('matches trimmed values and preserves original spelling', async () => {
+  const ids = [`${v7}\n`, ` \t{${compact}} `, ` urn:uuid:${v7} `];
+  const id = `${'0'.repeat(26)}\n`;
+  await check({ id }, [{ id, format: 'ulid', ...epoch }]);
+  await check(
+    { ids },
+    ids.map((id) => ({ id, ...rfc, ...example })),
+  );
+});
+
+it('decodes RFC 9562 A.1 and A.5, flooring Gregorian ticks at millisecond precision', async () => {
+  const rows = [
+    { id: 'C232AB00-9414-11EC-B3C8-9F6BDECED846', ...rfc, version: 1, ...example },
+    { id: '1EC9414C-232A-6B00-B3C8-9F6BDECED846', ...rfc, version: 6, ...example },
+    {
+      id: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+      ...rfc,
+      version: 1,
+      timestampMs: 886630433151,
+      timestampIso: '1998-02-04T22:13:53.151Z',
+    },
+    { id: '0000180d-0000-1000-8000-00805f9b34fb', ...rfc, version: 1 },
+    { id: '13813fff-1dd2-11b2-8000-000000000000', ...rfc, version: 1 },
+    { id: '13814000-1dd2-11b2-8000-000000000000', ...rfc, version: 1, ...epoch },
+    { id: '1b21dd21-3816-670f-8000-000000000000', ...rfc, version: 6, ...epoch },
+    {
+      id: 'ffffffff-ffff-6fff-c000-000000000000',
+      format: 'uuid',
+      version: 6,
+      variant: 'microsoft',
+    },
+    { id: 'ffffffff-ffff-1fff-0000-000000000000', format: 'uuid', version: 1, variant: 'ncs' },
+  ];
+  await check({ ids: rows.map((row) => row.id) }, rows);
+});
+
+it.each([{}, { id: '' }, { id: '  ' }, { id: v7, ids: [v7] }, { ids: [] }, { id: v7, ids: [] }])(
   'rejects invalid selectors %o',
   async (input) => {
     const result = await runToolContract(inspectIdTool, input);
     expect(result.isError).toBe(true);
+    if (!input.ids)
+      expect(JSON.stringify(result.structuredContent)).toContain(
+        'Supply exactly one of id or ids.',
+      );
     expect(result.structuredContent).toMatchObject({
       error: { data: { reason: 'invalid_arguments' } },
     });
