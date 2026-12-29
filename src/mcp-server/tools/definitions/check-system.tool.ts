@@ -1,6 +1,6 @@
 /**
  * @fileoverview toolkit_check_system — GATED, Node-only host system facts:
- * OS, CPU, memory, load average, or network interfaces. Registered only when
+ * OS, CPU, memory, root disk space, load average, or network interfaces. Registered only when
  * TOOLKIT_ENABLE_SYSTEM_INFO=true; absent from tools/list otherwise. STRICTLY
  * READ-ONLY — reads os/process, the cgroup memory-usage file under a container
  * limit, and (under Bun on macOS) the `vm_stat` page counters; never mutates
@@ -12,6 +12,7 @@
 
 import { type ExecFileException, execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { statfs } from 'node:fs/promises';
 import os from 'node:os';
 import process from 'node:process';
 import { tool, z } from '@cyanheads/mcp-ts-core';
@@ -145,6 +146,39 @@ async function readMemory(signal: AbortSignal) {
   };
 }
 
+const facet = z.enum(['os', 'cpu', 'memory', 'disk', 'load', 'interfaces']);
+
+/** Only the system root is observable. A working directory may be on a different drive. */
+async function readDisk() {
+  let path = '/';
+  if (process.platform === 'win32') {
+    const drive = process.env.SystemDrive;
+    if (!drive || !/^[a-z]:$/i.test(drive)) {
+      throw serviceUnavailable('Could not determine the Windows system drive.', {
+        reason: 'disk_stats_unavailable',
+      });
+    }
+    path = `${drive}\\`;
+  }
+  try {
+    const { bsize, blocks, bfree, bavail } = await statfs(path);
+    return {
+      path,
+      totalBytes: blocks * bsize,
+      freeBytes: bfree * bsize,
+      availableBytes: bavail * bsize,
+    };
+  } catch (cause) {
+    throw serviceUnavailable(
+      'Could not read space on the root filesystem.',
+      {
+        reason: 'disk_stats_unavailable',
+      },
+      { cause },
+    );
+  }
+}
+
 /** The interface record shape, shared by the schema and the handler. */
 const InterfaceSchema = z
   .object({
@@ -162,18 +196,14 @@ const InterfaceSchema = z
 export const checkSystemTool = tool('toolkit_check_system', {
   title: 'toolkit-mcp-server: check system',
   description:
-    "Report a facet of the server host's system state, read-only. what selects the facet: os (platform, release, architecture, hostname, uptime, and the JavaScript runtime with its version), cpu (model, core count, speed), memory (available headroom and any container limit, plus the raw OS total/free/used bytes), load (1/5/15-minute load averages, all zero on Windows), or interfaces (non-internal network interfaces with their addresses and families). Exactly one facet object is populated per call, matching what; the others are absent. All values describe the host this server runs on, NOT the calling client — so this is useful only on a local or self-hosted deployment. interfaces and os disclose host topology and version details, which is why this tool is gated off by default.",
+    'Read one facet of the server host. Choose os for platform, release, architecture, hostname, uptime and JavaScript runtime and version. cpu reports model, host logical cores, process parallelism and speed when known. memory gives headroom, any container limit and raw OS total/free/used bytes. disk gives space on the root filesystem (the container root when containerized, the system drive on Windows). Use availableBytes for unprivileged writes. Compare load (host-wide 1/5/15-minute averages, zero on Windows) with cores. interfaces lists non-internal addresses and families. Only the requested facet is populated. This reports on the server machine, so use it on a local or self-hosted deployment. Host topology and version details are why the tool is gated off by default.',
   annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: false },
   input: z.object({
-    what: z
-      .enum(['os', 'cpu', 'memory', 'load', 'interfaces'])
-      .describe('Which facet to report: os, cpu, memory, load, or interfaces.'),
+    what: facet.describe('Which facet of the server host to report.'),
   }),
   // Flat object; exactly one facet field is populated per call, keyed by `what`.
   output: z.object({
-    what: z
-      .enum(['os', 'cpu', 'memory', 'load', 'interfaces'])
-      .describe('The facet that was reported.'),
+    what: facet.describe('The facet that was reported.'),
     os: z
       .object({
         platform: z.string().describe('OS platform, e.g. "darwin", "linux".'),
@@ -200,11 +230,30 @@ export const checkSystemTool = tool('toolkit_check_system', {
     cpu: z
       .object({
         model: z.string().describe('CPU model string of the first core.'),
-        cores: z.number().describe('Logical core count.'),
-        speedMhz: z.number().describe('Reported clock speed of the first core, in MHz.'),
+        cores: z
+          .number()
+          .describe('Host logical core count, including cores outside a container limit.'),
+        availableParallelism: z
+          .int()
+          .describe(
+            'Runtime estimate of parallelism available to this process, accounting for CPU limits the runtime detects.',
+          ),
+        speedMhz: z
+          .number()
+          .optional()
+          .describe('First core clock speed in MHz. Omitted when unknown.'),
       })
       .optional()
       .describe('CPU facts. Present only for what="cpu".'),
+    disk: z
+      .object({
+        path: z.string().describe('Root of the filesystem measured.'),
+        totalBytes: z.number().describe('Total filesystem capacity in bytes.'),
+        freeBytes: z.number().describe('Free bytes including reserved blocks.'),
+        availableBytes: z.number().describe('Bytes available to an unprivileged process.'),
+      })
+      .optional()
+      .describe('Root filesystem space. Present only for what="disk".'),
     memory: z
       .object({
         totalBytes: z
@@ -252,6 +301,14 @@ export const checkSystemTool = tool('toolkit_check_system', {
 
   errors: [
     {
+      reason: 'disk_stats_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The server could not identify the system drive or read root filesystem statistics.',
+      recovery:
+        'Check access to the server’s root filesystem and retry. Treat disk space as unknown until the read succeeds.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'memory_stats_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'what is memory, the server runs under Bun on macOS, and the host page statistics could not be read because the statistics command failed to start, did not finish in time, exited with a non-zero status, was terminated by a signal, or printed no page counts.',
@@ -289,10 +346,13 @@ export const checkSystemTool = tool('toolkit_check_system', {
           cpu: {
             model: first?.model ?? 'unknown',
             cores: cpus.length,
-            speedMhz: first?.speed ?? 0,
+            availableParallelism: os.availableParallelism(),
+            ...(first && first.speed > 0 && { speedMhz: first.speed }),
           },
         };
       }
+      case 'disk':
+        return { what: 'disk' as const, disk: await readDisk() };
       case 'memory':
         return { what: 'memory' as const, memory: await readMemory(ctx.signal) };
       case 'load': {
@@ -329,7 +389,16 @@ export const checkSystemTool = tool('toolkit_check_system', {
     }
     if (result.cpu) {
       const c = result.cpu;
-      lines.push(`**CPU:** ${c.model} | **Cores:** ${c.cores} | **Speed:** ${c.speedMhz} MHz`);
+      const speed = c.speedMhz === undefined ? 'unknown' : `${c.speedMhz} MHz`;
+      lines.push(
+        `**CPU:** ${c.model} | **Host cores:** ${c.cores} | **Available parallelism:** ${c.availableParallelism} | **Speed:** ${speed}`,
+      );
+    }
+    if (result.disk) {
+      const d = result.disk;
+      lines.push(
+        `**Disk:** ${d.path} | **Available:** ${d.availableBytes} bytes | **Free:** ${d.freeBytes} bytes | **Total:** ${d.totalBytes} bytes`,
+      );
     }
     if (result.memory) {
       const m = result.memory;

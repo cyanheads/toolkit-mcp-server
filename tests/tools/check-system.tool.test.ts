@@ -19,9 +19,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkSystemTool } from '@/mcp-server/tools/definitions/check-system.tool.js';
 import { readCommonMark } from '../helpers/commonmark.js';
 
-const { readFileSyncMock, execFileMock } = vi.hoisted(() => ({
+const { readFileSyncMock, execFileMock, statfsMock } = vi.hoisted(() => ({
   readFileSyncMock: vi.fn(),
   execFileMock: vi.fn(),
+  statfsMock: vi.fn(),
+}));
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs/promises')>()),
+  statfs: statfsMock,
 }));
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
@@ -135,6 +140,8 @@ describe('toolkit_check_system', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    statfsMock.mockReset();
     readFileSyncMock.mockReset();
     execFileMock.mockReset();
     Object.defineProperty(process, 'versions', REAL_VERSIONS);
@@ -206,6 +213,88 @@ describe('toolkit_check_system', () => {
     const result = await run('cpu');
     expect(result.what).toBe('cpu');
     expect(result.cpu!.cores).toBeGreaterThan(0);
+  });
+
+  it.each([2400, 0, undefined])(
+    'separates the host and process counts at speed %s',
+    async (speed) => {
+      const core = {
+        model: 'Example',
+        speed: speed ?? 0,
+        times: { user: 1, nice: 0, sys: 1, idle: 1, irq: 0 },
+      };
+      vi.spyOn(os, 'cpus').mockReturnValue(speed === undefined ? [] : [core, core, core, core]);
+      vi.spyOn(os, 'availableParallelism').mockReturnValue(2);
+      const result = await runToolContract(checkSystemTool, { what: 'cpu' });
+      expect(result.structuredContent).toStrictEqual({
+        what: 'cpu',
+        cpu: {
+          model: speed === undefined ? 'unknown' : 'Example',
+          cores: speed === undefined ? 0 : 4,
+          availableParallelism: 2,
+          ...(speed === 2400 && { speedMhz: 2400 }),
+        },
+      });
+      const text = result.content[0];
+      if (text?.type !== 'text') throw new Error('Missing CPU report');
+      expect(text.text).toContain('**Available parallelism:** 2');
+      expect(text.text).toContain(speed === 2400 ? '2400 MHz' : '**Speed:** unknown');
+    },
+  );
+
+  it.each([
+    ['linux', '/'],
+    ['darwin', '/'],
+    ['win32', 'D:\\'],
+  ] as const)('reports reserved and usable root space separately on %s', async (platform, path) => {
+    pinRuntime('node', platform);
+    vi.stubEnv('SystemDrive', 'D:');
+    statfsMock.mockResolvedValue({ bsize: 4096, blocks: 100, bfree: 16, bavail: 9 });
+    const result = await runToolContract(checkSystemTool, { what: 'disk' });
+    expect(statfsMock).toHaveBeenCalledWith(path);
+    expect(result.structuredContent).toStrictEqual({
+      what: 'disk',
+      disk: { path, totalBytes: 409600, freeBytes: 65536, availableBytes: 36864 },
+    });
+    const text = result.content[0];
+    if (text?.type !== 'text') throw new Error('Missing disk report');
+    const rendered = readCommonMark(text.text);
+    for (const value of [path, '409600', '65536', '36864']) expect(rendered).toContain(value);
+  });
+
+  it.each([undefined, 'D:\\data'])('refuses to guess a Windows root from %s', async (drive) => {
+    pinRuntime('node', 'win32');
+    vi.stubEnv('SystemDrive', drive);
+    const result = await runToolContract(checkSystemTool, { what: 'disk' });
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'disk_stats_unavailable' } },
+    });
+    expect(statfsMock).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a full disk from a failed read without leaking OS details', async () => {
+    pinRuntime('node', 'linux');
+    statfsMock
+      .mockResolvedValueOnce({ bsize: 1024, blocks: 42, bfree: 0, bavail: 0 })
+      .mockRejectedValueOnce(new Error('private OS detail'));
+    expect((await run('disk')).disk).toEqual({
+      path: '/',
+      totalBytes: 43008,
+      freeBytes: 0,
+      availableBytes: 0,
+    });
+    const failure = await runToolContract(checkSystemTool, { what: 'disk' });
+    expect(failure.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: {
+          reason: 'disk_stats_unavailable',
+          recovery: { hint: expect.stringContaining('filesystem') },
+        },
+      },
+    });
+    expect(JSON.stringify(failure.content)).toContain('disk_stats_unavailable');
+    expect(JSON.stringify(failure)).not.toContain('private OS detail');
   });
 
   it('reports memory facts with used = total - free', async () => {
@@ -701,6 +790,7 @@ describe('toolkit_check_system', () => {
     // Facet gating: a cpu request carries cpu and nothing else.
     const result = await run('cpu');
     expect(result.cpu).toBeDefined();
+    expect(result.disk).toBeUndefined();
     expect(result.os).toBeUndefined();
     expect(result.memory).toBeUndefined();
     expect(result.load).toBeUndefined();
@@ -708,7 +798,7 @@ describe('toolkit_check_system', () => {
   });
 
   it('rejects an unknown facet at the schema boundary', () => {
-    expect(checkSystemTool.input.safeParse({ what: 'disk' }).success).toBe(false);
+    expect(checkSystemTool.input.safeParse({ what: 'mounts' }).success).toBe(false);
     expect(checkSystemTool.input.safeParse({}).success).toBe(false);
   });
 
@@ -728,7 +818,7 @@ describe('toolkit_check_system', () => {
   it('format renders the cpu facet fields', () => {
     const blocks = checkSystemTool.format!({
       what: 'cpu',
-      cpu: { model: 'Apple M3', cores: 8, speedMhz: 2400 },
+      cpu: { model: 'Apple M3', cores: 8, availableParallelism: 2, speedMhz: 2400 },
     });
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('Apple M3');
