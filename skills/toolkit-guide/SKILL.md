@@ -122,7 +122,7 @@ For write capacity, use `disk.availableBytes` on the server root. A mounted data
    - `expected`: segment 3
 
    Never HMAC the decoded JSON.
-4. `matches: true` establishes the signature only. Decode segment 2 and check `aud` and `iss` against the application’s policy. Convert `exp` and `nbf` with `toolkit_convert_time` and `epochUnit` set to `seconds`. At `secondsFromNow` ≤ 0, the expiration has been reached. A positive value for `nbf` means validity has yet to begin. Apply the application’s clock-skew policy.
+4. `matches: true` establishes the signature only. Decode segment 2 the same way and check `aud` and `iss` against the application’s policy. Convert `exp` and `nbf` with `toolkit_convert_time` and `epochUnit` set to `seconds`. At `secondsFromNow` ≤ 0, the expiration has been reached. A positive value for `nbf` means validity has yet to begin. Apply the application’s clock-skew policy.
 
 ### Is the host down, or is it IPv6?
 
