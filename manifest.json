@@ -3,7 +3,7 @@
   "name": "toolkit-mcp-server",
   "display_name": "toolkit-mcp-server",
   "version": "2.5.0",
-  "description": "Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
+  "description": "Generate and inspect IDs, convert times, hash and encode values, create QR codes and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -53,7 +53,7 @@
     },
     "TOOLKIT_ENABLE_SYSTEM_INFO": {
       "title": "Enable system info",
-      "description": "Register the gated toolkit_check_system tool (host OS/CPU/memory/load/interfaces). Off by default — only meaningful on a local deployment.",
+      "description": "Register the gated toolkit_check_system tool (host OS/CPU/memory/disk/load/interfaces). Off by default — only meaningful on a local deployment.",
       "type": "string",
       "required": false,
       "default": "false"

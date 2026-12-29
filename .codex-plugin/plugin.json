@@ -1,7 +1,7 @@
 {
   "name": "toolkit-mcp-server",
   "version": "2.5.0",
-  "description": "Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
+  "description": "Generate and inspect IDs, convert times, hash and encode values, create QR codes and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -18,8 +18,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "toolkit-mcp-server",
-    "shortDescription": "Generate and inspect IDs, create QR codes and hashes, encode and decode values, and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
-    "longDescription": "Generate UUIDv4, UUIDv7 and ULID identifiers, inspect UUID metadata and read embedded UUIDv7 and ULID timestamps. Create QR codes (SVG, PNG or terminal), geolocate IPs, hash values, compare digests in constant time and convert between base64, base64url, hex, URL and form encodings. Network diagnostics and system information are off by default.",
+    "shortDescription": "Generate and inspect IDs, convert times, hash and encode values, create QR codes and geolocate IPs. Optional host diagnostics. MCP over stdio or Streamable HTTP.",
+    "longDescription": "Generate UUIDv4, UUIDv7 and ULID identifiers, inspect UUID metadata and read embedded UUIDv1, UUIDv6, UUIDv7 and ULID timestamps. Convert epoch and ISO dates between time zones. Create QR codes (SVG, PNG or terminal), geolocate IPs, hash values, compare digests in constant time and convert between base64, base64url, hex, URL and form encodings. Network diagnostics and system information are off by default.",
     "developerName": "cyanheads",
     "category": "tools",
     "capabilities": [
