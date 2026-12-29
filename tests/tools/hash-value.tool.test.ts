@@ -617,6 +617,15 @@ describe('toolkit_hash_value multi-entry SRI expected', () => {
 const HELLO_SHA256_HEX = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
 const HELLO_SHA256_BASE64 = 'LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=';
 const HELLO_SHA256_BASE64URL = 'LPJNul-wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ';
+
+it('preserves colons and commas inside checksum filenames', async () => {
+  for (const expected of [
+    `${HELLO_SHA256_HEX}  sha-256=:name:,copy`,
+    `SHA256 (part:1,2) = ${HELLO_SHA256_HEX}`,
+  ]) {
+    expect((await run({ value: 'hello', expected })).matches).toBe(true);
+  }
+});
 const HELLO_SHA512_HEX =
   '9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca72323c3d99ba5c11d7c7acc6e14b8c5da0c4663475c2e5c3adef46f73bcdec043';
 const HELLO_SHA512_BASE64 =
@@ -1185,6 +1194,11 @@ const SIZES = Array.from({ length: 7 }, (_, i) => 5_000 * 2 ** i);
 
 /** `expected` values of about `n` characters, each built to drive one reading of `expected` into its worst case. */
 const EXPECTED_SHAPES: [string, (n: number) => string][] = [
+  ['a long colon fingerprint', (n) => `${'af:'.repeat(n / 3)}!`],
+  ['a long fingerprint label gap', (n) => `SHA256${' '.repeat(n)}Fingerprint=aa:bb`],
+  ['a large digest field', (n) => `sha-256=:${'A'.repeat(n)}:`],
+  ['many dictionary members', (n) => `${'sha=:YQ==:,'.repeat(n / 11)}!`],
+  ['a long comma label gap', (n) => `v1,${' '.repeat(n)}!`],
   [
     'a tagged line repeating ")=" and digest characters before a refused end',
     (n) => `SHA256 (${')=a'.repeat(n / 3)} !`,
@@ -1305,6 +1319,48 @@ const JWS_SIGNATURE = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const CANARY_SECRET = 'zz-CANARY-SECRET-9f3c';
 
 describe('toolkit_hash_value HMAC via secret', () => {
+  it.each(['\n', '\r\n', '\t', ' '])('reads wrapped bytes separated by %j', async (gap) => {
+    for (const [inputEncoding, value] of [
+      ['hex', `6865${gap}6c6c6f`],
+      ['base64', `aGVs${gap}bG8=`],
+    ] as const) {
+      const reply = await runToolContract(hashValueTool, { inputEncoding, value } as never);
+      expect(reply.structuredContent).toMatchObject({ digest: HELLO_SHA256_HEX });
+      expect(reply.content).toMatchObject([{ text: expect.stringContaining(HELLO_SHA256_HEX) }]);
+    }
+    for (const secretEncoding of ['hex', 'base64', 'base64url']) {
+      const secret = secretEncoding === 'hex' ? `7365${gap}63726574` : `c2Vj${gap}cmV0`;
+      expect((await run({ value: 'hello', secret, secretEncoding })).digest).toBe(
+        '88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b',
+      );
+      for (const bad of [gap, `=${gap}`]) {
+        const { error, text } = await wireError({ value: 'hello', secret: bad, secretEncoding });
+        expect(error.data.reason).toBe('invalid_secret_encoding');
+        expect(text).toContain(error.data.recovery.hint);
+      }
+    }
+    expect((await run({ value: gap, inputEncoding: 'hex' })).digest).toBe(
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    expect(reasonOf({ value: `=${gap}`, inputEncoding: 'base64' })).toBe('invalid_input_encoding');
+  });
+
+  it('identifies a Standard Webhooks token and verifies its raw signature', async () => {
+    const input = {
+      value: 'msg_p5jXN8AQM9LWM0D4loKWxJek.1614265330.{"test": 2432232314}',
+      secret: 'MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw',
+      secretEncoding: 'base64',
+    };
+    const signature = 'g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=';
+    const { error, text } = await wireError({ ...input, expected: `v1,${signature}` });
+    expect(error).toEqual(unknownPrefixError('v1,', 'sha256'));
+    expect(text).toBe(wireTextOf(error));
+    expect((await run({ ...input, expected: signature })).matches).toBe(true);
+    expect(
+      (await run({ value: input.value, secret: `whsec_${input.secret}`, expected: signature }))
+        .matches,
+    ).toBe(false);
+  });
   it('verifies the GitHub X-Hub-Signature-256 vector as sent in the header', async () => {
     const result = await run({
       operation: 'compare',
@@ -2000,6 +2056,90 @@ const unknownPrefixError = (prefix: string, algorithm: HashAlgorithm) => ({
   },
 });
 
+describe('published digest formats', () => {
+  const colon = (hex: string) => hex.match(/../g)?.join(':');
+  const fingerprint = colon(HELLO_SHA256_HEX);
+  const header = `sha-256=:${HELLO_SHA256_BASE64}:`;
+  const other = `sha-256=:${Buffer.alloc(32).toString('base64')}:`;
+
+  it.each([
+    fingerprint,
+    `SHA256 Fingerprint=${fingerprint}`,
+    `SHA-256: ${fingerprint}`,
+    `sha256=${fingerprint}`,
+    header,
+    `crc32c=:AQIDBA==:, ${header}`,
+    `${other}, ${header}`,
+  ])('reads %s with wrapped data on both surfaces', async (expected) => {
+    const result = await runToolContract(hashValueTool, {
+      value: 'aGVs\nbG8=',
+      inputEncoding: 'base64',
+      expected,
+    } as never);
+    expect(result.structuredContent).toEqual({
+      algorithm: 'sha256',
+      operation: 'compare',
+      matches: true,
+    });
+    expect(result.content).toMatchObject([
+      { text: expect.stringContaining('yes — digest equals expected') },
+    ]);
+  });
+
+  it.each([
+    ['sha1', 'sha', 'sha1'],
+    ['sha1', 'sha', 'sha-1'],
+    ['sha256', 'sha-256', 'sha256'],
+    ['sha384', 'sha-384', 'sha384'],
+    ['sha512', 'sha-512', 'sha512'],
+  ])('prefers the %s HTTP field key %s over %s', async (algorithm, key, alias) => {
+    const body = digestOf(algorithm, 'hello').toString('base64');
+    const member = `${key}=:${body}:`;
+    const short = `${alias}=:AA==:`;
+    expect(await verdictOf(algorithm, `${member}, ${short}`)).toBe(true);
+    expect(await verdictOf(algorithm, `${short}, ${member}`)).toBe(true);
+    expect(await verdictOf(algorithm, `${alias}=:${body}:`)).toBe(true);
+    expect(await verdictOf(algorithm, `${key}=:AA==:, ${alias}=:${body}:`)).toBe(
+      'expected_length_mismatch',
+    );
+    expect(await verdictOf(algorithm, `${member}, ${key}=:AA==:`)).toBe('expected_length_mismatch');
+  });
+
+  it('selects the last member and decodes byte sequences only as standard base64', async () => {
+    expect(await verdictOf('sha256', `${header}, ${other}`)).toBe(false);
+    expect(await verdictOf('sha384', `sha-384=:${'a'.repeat(64)}:`)).toBe(false);
+    expect(await verdictOf('sha1', 'sha=:qvTGHdzF6KLavt4PO0gs2a6pQ00=:')).toBe(true);
+    expect(await verdictOf('md5', `MD5:${colon(HELLO_MD5_HEX)}`)).toBe(true);
+    for (const prefix of ['', 'SHA256:', 'SHA256=']) {
+      expect(await verdictOf('sha256', `${prefix}${colon(HELLO_HMAC_SHA256_HEX)}`, 'k')).toBe(true);
+    }
+  });
+
+  it.each([
+    [`sha256 Fingerprint=aa:bb`, 'k', 'expected_plain_with_secret'],
+    [`sha-512=:YQ==:`, 'k', 'expected_plain_with_secret'],
+    [`sha512:${fingerprint}`, undefined, 'expected_algorithm_mismatch'],
+    ['adler=:AQIDBA==:', undefined, 'expected_algorithm_mismatch'],
+    ['sha-256=:YQ==:', undefined, 'expected_length_mismatch'],
+    ['aa:bb:c', undefined, 'expected_malformed'],
+    [`${header}, unknown=:-_8:`, undefined, 'expected_malformed'],
+    [`${header},`, undefined, 'expected_malformed'],
+    [`${header}, bad`, undefined, 'expected_malformed'],
+  ])('rejects %s with %s as %s', async (expected, secret, reason) => {
+    const { error, text } = await wireError({ value: 'hello', secret, expected });
+    expect(error.data.reason).toBe(reason);
+    expect(text).toContain(error.data.recovery.hint);
+  });
+
+  it('suggests an algorithm only for an unlabeled fingerprint', async () => {
+    const expected = colon(HELLO_SHA1_HEX);
+    const bare = await wireError({ value: 'hello', expected });
+    expect(bare.error.data.recovery.hint).toContain('algorithm sha1');
+    const labeled = await wireError({ value: 'hello', expected: `SHA256:${expected}` });
+    expect(labeled.error.data.recovery.hint).not.toContain('sha1');
+  });
+});
+
 describe('toolkit_hash_value hyphenated prefixes and unknown-label hints', () => {
   it('matches the vendor-page SHA-256: <HEX> example for "hello world"', async () => {
     const result = await run({
@@ -2135,6 +2275,8 @@ describe('toolkit_hash_value hyphenated prefixes and unknown-label hints', () =>
 
   it.each([
     ['wrong-length unknown label', 'sha256', `v0=${HELLO_SHA1_HEX}`],
+    ['short comma token', 'sha256', 'v1,AAAA'],
+    ['several webhook tokens', 'sha256', `v1,${HELLO_SHA256_BASE64} v1,${HELLO_SHA256_BASE64}`],
     ['label longer than 32 characters', 'sha256', `${'a'.repeat(33)}=${HELLO_SHA256_HEX}`],
     ['label starting with a digit', 'sha256', `0v=${HELLO_SHA256_HEX}`],
     ['unknown label with trailing words', 'sha256', `v0=${HELLO_SHA256_HEX} extra`],

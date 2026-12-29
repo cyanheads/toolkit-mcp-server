@@ -13,6 +13,11 @@ const BASE64_ALPHABETS = {
   base64url: /^[A-Za-z0-9_-]*={0,2}$/,
 } as const;
 
+/** Decode pasted binary data and keys. Digest tokens use decodeStrict directly. */
+export function decodeWrapped(value: string, encoding: BinaryEncoding): Buffer | undefined {
+  return decodeStrict(value.replace(/\s+/g, ''), encoding);
+}
+
 /**
  * The bytes `value` holds in `encoding`, or `undefined` when it is not valid
  * there. Hex must be whole bytes; base64 and base64url take optional padding
