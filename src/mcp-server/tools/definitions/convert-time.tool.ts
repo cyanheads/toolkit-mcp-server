@@ -45,9 +45,10 @@ export const convertTimeTool = tool('toolkit_convert_time', {
       ),
     timeZones: z
       .array(z.string().describe('IANA time zone, e.g. Asia/Tokyo.'))
+      .max(500)
       .optional()
       .describe(
-        'Output zones in order. Blank entries are ignored. Defaults to UTC if none remain.',
+        'Output zones in order, up to 500. Blank entries are ignored. Defaults to UTC if none remain.',
       ),
   }),
   output: z.object({

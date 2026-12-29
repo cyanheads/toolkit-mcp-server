@@ -88,7 +88,7 @@ MCP clients that support the Skills extension read it as `skill://toolkit-guide/
 - Omit `time` or leave it blank for the server clock. `{"time":"1300819380","timeZones":["America/New_York"]}` returns `2011-03-22T18:43:00.000Z` and local `2011-03-22T14:43:00.000` with `utcOffset` `-04:00`
 - For numeric input, absolute values below `1e11`, `1e14` and `1e17` default to seconds, milliseconds and microseconds respectively, then nanoseconds. Quote large integers. Set `epochUnit` explicitly for early dates. The result records the unit used, `epochSeconds`, `epochMs`, `iso`, `now` and `secondsFromNow` (negative for past times)
 - Give an ISO date or local date-time a `fromTimeZone` such as `Europe/Paris`. Omit it for epochs and times with an explicit offset. Skipped local times fail. For a repeated time, resubmit with one of the reported offsets
-- `timeZones` sets the output zones in order. Blank entries are ignored. With no zones left, the result uses UTC
+- `timeZones` sets up to 500 output zones in order. Blank entries are ignored. With no zones left, the result uses UTC
 
 ---
 

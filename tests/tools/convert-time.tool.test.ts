@@ -83,6 +83,21 @@ it.each([
   expect(await convert({ time })).toMatchObject({ epochMs, epochUnit });
 });
 
+it('returns 500 output zones in order and refuses a longer list', async () => {
+  const cycle = [ny, 'UTC', lordHowe];
+  const timeZones = Array.from({ length: 500 }, (_, index) => cycle[index % 3]);
+  const { zones } = await convert({ time: '0', timeZones });
+  expect(zones).toHaveLength(500);
+  expect(zones.map(({ timeZone }) => timeZone)).toStrictEqual(timeZones);
+
+  const { error } = await runWireError(convertTimeTool, {
+    time: '0',
+    timeZones: [...timeZones, 'UTC'],
+  });
+  expect(error.data.reason).toBe('invalid_arguments');
+  expect(error.message).toContain('timeZones');
+});
+
 it.each([
   ['seconds', 1000000],
   ['milliseconds', 1000],
