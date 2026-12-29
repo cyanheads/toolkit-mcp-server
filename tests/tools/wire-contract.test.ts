@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { resetServerConfig } from '@/config/server-config.js';
 import { checkNetworkTool } from '@/mcp-server/tools/definitions/check-network.tool.js';
 import { checkSystemTool } from '@/mcp-server/tools/definitions/check-system.tool.js';
+import { convertTimeTool } from '@/mcp-server/tools/definitions/convert-time.tool.js';
 import { encodeValueTool } from '@/mcp-server/tools/definitions/encode-value.tool.js';
 import { generateIdTool } from '@/mcp-server/tools/definitions/generate-id.tool.js';
 import { generateQrTool } from '@/mcp-server/tools/definitions/generate-qr.tool.js';
@@ -38,6 +39,7 @@ const ALL_TOOLS: AnyToolDefinition[] = [
   geolocateIpTool,
   checkNetworkTool,
   checkSystemTool,
+  convertTimeTool,
 ];
 
 /** A minimal valid argument set per tool, so only the injected key is at fault. */
@@ -50,6 +52,7 @@ const VALID_INPUT: Record<string, Record<string, unknown>> = {
   toolkit_geolocate_ip: { target: '8.8.8.8' },
   toolkit_check_network: { mode: 'public_ip' },
   toolkit_check_system: { what: 'os' },
+  toolkit_convert_time: {},
 };
 
 describe('tool wire contract', () => {

@@ -144,6 +144,7 @@ it('serves the session instructions and the toolkit-guide skill on a clean start
 }, 20_000);
 
 const ALWAYS_ON = [
+  'toolkit_convert_time',
   'toolkit_encode_value',
   'toolkit_generate_id',
   'toolkit_generate_qr',
