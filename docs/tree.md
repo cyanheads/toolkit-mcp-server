@@ -1,6 +1,6 @@
 # toolkit-mcp-server - Directory Structure
 
-Generated on: 2026-12-29 14:19:34
+Generated on: 2026-12-29 15:20:40
 
 ```text
 toolkit-mcp-server/
@@ -30,6 +30,7 @@ toolkit-mcp-server/
 │   ├── 2.3.x/
 │   ├── 2.4.x/
 │   ├── 2.5.x/
+│   ├── 2.6.x/
 │   └── template.md
 ├── docs/
 │   ├── design.md

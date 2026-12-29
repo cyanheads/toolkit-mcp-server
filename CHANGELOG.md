@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [2.6.0](changelog/2.6.x/2.6.0.md) — 2026-12-29 · ⚠️ Breaking
+
+Convert timestamps across time zones, decode batches of legacy text and keep valid geolocation results when a batch contains malformed entries.
+
 ## [2.5.0](changelog/2.5.x/2.5.0.md) — 2026-12-20
 
 Inspect existing UUIDs and ULIDs for metadata and embedded timestamps.
